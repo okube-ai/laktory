@@ -392,7 +392,14 @@ deterministic, and resolve model-context expressions after the `${vars.x}` pass 
 the string again until stable); in the A19 design they run in a residual pass on validated
 models.
 
-## A22 — CI: Spark 3 test job can't resolve its Maven packages
+## A22 — CI: Spark 3 test job can't resolve its Maven packages (done)
+
+Fixed 2026-12-05 on `test/injection-oracle` (PR #723). Not a version issue: the next run passed
+with the same `pyspark-3.5.10` / `delta-spark-3.3.3`, and both artifacts are on Maven Central. Every
+resolver returned "not found" for both artifacts at once, including `delta-spark_2.12:3.3.3`, which
+resolved on `main` before: a transient Maven Central failure. `test.yml` now caches the Spark
+packages (`~/.ivy2`, `~/.ivy2.5.2` for Spark 4), so runs no longer download them each time.
+Original report below.
 
 Found 2026-12-05 in the PR #723 review (pre-existing, unrelated to the diff). The
 `tests (3.12, 3)` job fails at collection: Maven can't resolve `spark-avro_2.12:3.5.10` and

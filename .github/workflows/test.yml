@@ -54,6 +54,19 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # Spark packages (Delta, Avro) are resolved from Maven Central when the
+      # first Spark session starts: cache them so a Maven Central hiccup
+      # doesn't fail the run (Spark 4 uses `~/.ivy2.5.2`)
+      - name: Cache Spark packages
+        if: ${{ env.run_tests == 'true' && success()}}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.ivy2
+            ~/.ivy2.5.2
+          key: spark-packages-${{ matrix.sparkVersion }}-${{ hashFiles('pyproject.toml', '.github/constraints/spark3.txt') }}
+          restore-keys: spark-packages-${{ matrix.sparkVersion }}-
+
       - name: Set up Terraform
         if: ${{ env.run_tests == 'true' && success()}}
         uses: hashicorp/setup-terraform@v3
