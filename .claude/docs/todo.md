@@ -368,7 +368,9 @@ the dependencies on a copy of `resource_options` (or dedupe), so reading never c
 Fixed 2026-12-04 on `test/injection-oracle`: `BaseModel.inject_vars()` fetches the expression
 objects from the copy it injects (they pointed to the original, never injected, model), and
 injects the fields in a fixed order (simple values, then models / dicts / lists, each in
-declaration order). Regression test: `test_pipeline_name_variable_in_expression`. The comparison
+declaration order), and resolves the variables of an expression's result (fields declared before
+`name`, found in the #723 review). Regression tests: `test_pipeline_name_variable_in_expression`,
+`test_node_name_variable_in_expression`. The comparison
 test cases pass for every `PYTHONHASHSEED` tried (0-9). Original report below.
 
 Found 2026-12-04 by the A19 comparison test (Phase 1), also on `main` before #721 (not a
@@ -389,4 +391,26 @@ Fix (0.14.x): iterate the fields in a fixed order (declaration order) so the res
 deterministic, and resolve model-context expressions after the `${vars.x}` pass (or resolve
 the string again until stable); in the A19 design they run in a residual pass on validated
 models.
+
+## A22 — CI: Spark 3 test job can't resolve its Maven packages
+
+Found 2026-12-05 in the PR #723 review (pre-existing, unrelated to the diff). The
+`tests (3.12, 3)` job fails at collection: Maven can't resolve `spark-avro_2.12:3.5.10` and
+`delta-spark_2.12:3.3.3`, the artifacts derived from the installed pyspark version. Every PR
+and `main` hit it on their next run.
+
+Why not fixed now: CI configuration, outside PR #723's scope. Fix: cap pyspark below 3.5.10 for
+the Spark 3 job, or map the pyspark version to artifacts that exist (delta-spark / spark-avro
+releases lag pyspark patch releases).
+
+## A23 — Shared-writer warning on sink targets that still hold placeholders
+
+Found 2026-12-05 in the PR #723 review (pre-existing). The shared sink check runs at stack
+validation, on sink targets that still contain `${...}` / `${{ }}` placeholders: 50 pipelines
+writing `t_${{ pipeline.name }}` are flagged as one target written by 50 pipelines, while the
+resolved names all differ.
+
+Why not fixed now: same class as A19 (state computed at validation from placeholders); the
+redesign removes it. Fix until then: skip targets that contain placeholders, or run the check on
+the injected stack (`build()` / `to_terraform()`).
 

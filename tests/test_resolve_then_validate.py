@@ -790,6 +790,8 @@ def _deploy_context(monkeypatch, tmp_path):
     monkeypatch.setenv("DATABRICKS_TOKEN", "mock-token")
     monkeypatch.delenv(_WORKSPACE_ROOT_ENV_VAR, raising=False)
     monkeypatch.setattr(settings, "build_root", str(tmp_path / "build"))
+    # Inline stacks reference files relative to the repository root
+    monkeypatch.chdir(ROOT)
 
 
 @pytest.mark.parametrize("name,env_name,vars", list(_cases("models")))

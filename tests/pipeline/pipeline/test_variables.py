@@ -104,6 +104,34 @@ def test_pipeline_name_variable_in_expression(inplace):
     assert pl.orchestrator.name == "job-pl-dev"
 
 
+def test_node_name_variable_in_expression():
+    """`${{ pipeline_node.name }}` reads the injected node name when the name
+    is itself a variable, also in fields declared before `name`."""
+    pl = models.Pipeline(
+        name="pl",
+        variables={"n": "brz"},
+        nodes=[
+            {
+                "name": "${vars.n}",
+                "comment": "Node ${{ pipeline_node.name }}",
+                "expectations_checkpoint_path": "/chk/${{ pipeline_node.name }}",
+                "sinks": [
+                    {
+                        "catalog_name": "c",
+                        "schema_name": "s",
+                        "table_name": "t_${{ pipeline_node.name }}",
+                    }
+                ],
+            }
+        ],
+    )
+    node = pl.inject_vars().nodes[0]
+    assert node.name == "brz"
+    assert node.comment == "Node brz"
+    assert node.expectations_checkpoint_path.as_posix() == "/chk/brz"
+    assert node.sinks[0].table_name == "t_brz"
+
+
 def _job_tasks(pl):
     return {
         t.task_key: [d.task_key for d in t.depends_on] for t in pl.orchestrator.task

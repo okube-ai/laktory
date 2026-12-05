@@ -110,7 +110,7 @@ def _resolve_values(o, vars, objs) -> Any:
     return o
 
 
-def _resolve_value(o, vars, objs, stringify=False):
+def _resolve_value(o, vars, objs, stringify=False, expressions=True):
     """
     Replace variables in a simple object.
 
@@ -120,6 +120,8 @@ def _resolve_value(o, vars, objs, stringify=False):
     behavior of replacing the entire value with the raw resolved object.
     Used when resolving placeholders inside arbitrary text (e.g. rendered
     file content) rather than a typed model field.
+
+    `expressions`, when `False`, leaves `${{ <expression> }}` unresolved.
     """
 
     # Not a string
@@ -236,7 +238,7 @@ def _resolve_value(o, vars, objs, stringify=False):
             else:
                 o = resolved_value
 
-    if not isinstance(o, str):
+    if not isinstance(o, str) or not expressions:
         return o
 
     # Resolve ${{ <expression> }} syntax
@@ -247,6 +249,15 @@ def _resolve_value(o, vars, objs, stringify=False):
 
         # Resolve the variable value
         resolved_value = _resolve_expression(expr, vars, objs)
+
+        # An expression may read a model field not injected yet (e.g.
+        # `${{ pipeline_node.name }}` in a field declared before `name`):
+        # resolve the variables of its result. Expressions aren't resolved
+        # again, as they could reference each other.
+        if isinstance(resolved_value, str) and "${" in resolved_value:
+            resolved_value = _resolve_value(
+                resolved_value, vars, objs, stringify, expressions=False
+            )
 
         # Update the value with the resolved value
         if isinstance(resolved_value, str):

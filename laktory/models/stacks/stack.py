@@ -836,10 +836,10 @@ class Stack(BaseModel):
         pushes it onto the global `laktory._settings.settings` singleton
         first, deterministically, before resolving the rest of the stack.
 
-        `BaseModel.inject_vars()`'s field loop iterates `model_fields_set` (a
-        `set`, unordered) and may skip re-resolution entirely via its result
-        cache, so `settings` is not guaranteed to be resolved - and pushed
-        onto the singleton - before other fields (e.g. a `${settings.x}`
+        `BaseModel.inject_vars()` injects simple fields (e.g. `name`) before
+        models such as `settings`, and may skip re-resolution entirely via its
+        result cache, so `settings` is not guaranteed to be resolved - and
+        pushed onto the singleton - before other fields (e.g. a `${settings.x}`
         reference elsewhere in the stack) are substituted in the same pass.
         """
         if self.settings is not None:
