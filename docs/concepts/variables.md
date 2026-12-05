@@ -295,6 +295,12 @@ nodes:
         primary_keys: ${{ pipeline_node.primary_keys }}
 ```
 
+A context object exposes its values with their variables (`${vars.x}`) already
+resolved, e.g. `${{ pipeline.name }}` with `name: pl-${vars.env}` gives
+`pl-dev`. A value that is itself an expression is resolved in declaration
+order: it's only visible resolved to the children of the object (e.g. node
+sinks for `pipeline_node`) and to the fields declared after it.
+
 ---
 
 ## References

@@ -73,14 +73,38 @@ jobs:
           python -c "import laktory; print(laktory.__version__)" 
           laktory --version
 
-      - name: Run tests
+      - name: Install all extras
         if: ${{ env.run_tests == 'true' && success()}}
         run: |
           uv sync --all-extras
           if [[ "${{ matrix.sparkVersion }}" == "3" ]]; then
             .venv/bin/pip install -r .github/constraints/spark3.txt
           fi
-          make test
+
+      # The Spark packages (Delta, Avro) depend on the installed versions,
+      # which resolve from version ranges: key the cache on them
+      - name: Spark package versions
+        id: spark-versions
+        if: ${{ env.run_tests == 'true' && success()}}
+        run: |
+          .venv/bin/python -c "from importlib.metadata import version; print('versions=' + version('pyspark') + '-' + version('delta-spark'))" >> "$GITHUB_OUTPUT"
+
+      # Spark packages are resolved from Maven Central when the first Spark
+      # session starts: cache them so a Maven Central hiccup doesn't fail the
+      # run (Spark 4 uses `~/.ivy2.5.2`)
+      - name: Cache Spark packages
+        if: ${{ env.run_tests == 'true' && success()}}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.ivy2
+            ~/.ivy2.5.2
+          key: spark-packages-${{ steps.spark-versions.outputs.versions }}
+          restore-keys: spark-packages-
+
+      - name: Run tests
+        if: ${{ env.run_tests == 'true' && success()}}
+        run: make test
         env:
 
           # Terraform Preview

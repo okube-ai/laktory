@@ -110,7 +110,7 @@ def _resolve_values(o, vars, objs) -> Any:
     return o
 
 
-def _resolve_value(o, vars, objs, stringify=False):
+def _resolve_value(o, vars, objs, stringify=False, expressions=True):
     """
     Replace variables in a simple object.
 
@@ -120,6 +120,8 @@ def _resolve_value(o, vars, objs, stringify=False):
     behavior of replacing the entire value with the raw resolved object.
     Used when resolving placeholders inside arbitrary text (e.g. rendered
     file content) rather than a typed model field.
+
+    `expressions`, when `False`, leaves `${{ <expression> }}` unresolved.
     """
 
     # Not a string
@@ -236,7 +238,7 @@ def _resolve_value(o, vars, objs, stringify=False):
             else:
                 o = resolved_value
 
-    if not isinstance(o, str):
+    if not isinstance(o, str) or not expressions:
         return o
 
     # Resolve ${{ <expression> }} syntax
@@ -263,7 +265,7 @@ def _get_settings_value(name):
     """Look up `name` (case-insensitively) among `laktory._settings.settings` fields."""
     from laktory._settings import settings
 
-    _vals = {k.lower(): getattr(settings, k) for k in settings.model_fields.keys()}
+    _vals = {k.lower(): getattr(settings, k) for k in type(settings).model_fields}
     return _vals.get(name.lower())
 
 

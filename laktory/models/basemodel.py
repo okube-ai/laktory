@@ -584,13 +584,7 @@ class BaseModel(_BaseModel, metaclass=ModelMetaclass):
         # unprotected; merging into a new dict first and copying once covers both.
         vars = deepcopy({**(vars or {}), **(self.variables or {})})
 
-        # Fetching objs - subclasses override _inject_vars_objs() to inject
-        # context objects (e.g. pipeline, pipeline_node) without circular imports
         _caller_objs = objs
-        if objs is None:
-            objs = self._inject_vars_objs()
-        else:
-            objs = {**self._inject_vars_objs(), **objs}
 
         # Cache check: skip re-resolution when vars and objs haven't changed
         cache_key = None
@@ -606,9 +600,25 @@ class BaseModel(_BaseModel, metaclass=ModelMetaclass):
             original = self
             self = BaseModel.model_copy(self, deep=True)
 
-        # Inject into field values
+        # Fetching objs - subclasses override _inject_vars_objs() to inject
+        # context objects (e.g. pipeline, pipeline_node) without circular imports.
+        # Fetched from the copy: expressions (e.g. `${{ pipeline.name }}`) must
+        # read the values injected below, not the original model.
+        if objs is None:
+            objs = self._inject_vars_objs()
+        else:
+            objs = {**self._inject_vars_objs(), **objs}
+
+        # Inject into field values, in a fixed order (`model_fields_set` is a
+        # set): simple values first, then models, dicts and lists, so that the
+        # expressions of children (e.g. `${{ pipeline.name }}` in a node sink)
+        # read resolved values. Each in declaration order.
         state = self._before_inject_vars()
-        for k in list(self.model_fields_set):
+        fields = [k for k in type(self).model_fields if k in self.model_fields_set]
+        fields += sorted(self.model_fields_set - set(fields))
+        simple_fields = []
+        mutable_fields = []
+        for k in fields:
             if k == "variables":
                 continue
             # Frozen fields (e.g. `type` literals) are constants and can
@@ -617,22 +627,31 @@ class BaseModel(_BaseModel, metaclass=ModelMetaclass):
             field = type(self).model_fields.get(k)
             if field is not None and field.frozen:
                 continue
-            o = getattr(self, k)
-
-            if isinstance(o, BaseModel) or isinstance(o, dict) or isinstance(o, list):
-                # Mutable objects will be updated in place
-                placeholder_keys = _placeholder_item_keys(o)
-                _resolve_values(o, vars, objs)
-                if any(isinstance(o[i], (dict, list)) for i in placeholder_keys):
-                    # An item placeholder (e.g. `sinks: [${vars.sink}]`) resolved
-                    # to raw data: re-assign to validate it into a model
-                    setattr(self, k, o)
+            if isinstance(getattr(self, k), (BaseModel, dict, list)):
+                mutable_fields.append(k)
             else:
-                # Simple objects must be updated explicitly, but only if
-                # the resolved value actually changed
-                new_o = _resolve_value(o, vars, objs)
+                simple_fields.append(k)
+
+        # Simple objects must be updated explicitly, but only if the resolved
+        # value actually changed. Variables first, then expressions: an
+        # expression reading a sibling field (e.g. `${{ pipeline_node.name }}`
+        # in `comment`, declared before `name`) reads its resolved value.
+        for expressions in [False, True]:
+            for k in simple_fields:
+                o = getattr(self, k)
+                new_o = _resolve_value(o, vars, objs, expressions=expressions)
                 if new_o != o:
                     setattr(self, k, new_o)
+
+        # Mutable objects will be updated in place
+        for k in mutable_fields:
+            o = getattr(self, k)
+            placeholder_keys = _placeholder_item_keys(o)
+            _resolve_values(o, vars, objs)
+            if any(isinstance(o[i], (dict, list)) for i in placeholder_keys):
+                # An item placeholder (e.g. `sinks: [${vars.sink}]`) resolved
+                # to raw data: re-assign to validate it into a model
+                setattr(self, k, o)
         self._after_inject_vars(state, vars=vars, objs=objs)
 
         # Inject into child resources

@@ -330,3 +330,98 @@ so the user gets a raw traceback.
 Fix: catch `ValidationError` around the CLI `inject_vars()` call and report it as an invalid stack,
 ideally with the location prefixed by the model path in the stack (e.g.
 `resources.pipelines.my-pipeline.nodes.0.sinks.0...`), which `inject_vars()` doesn't track today.
+
+## A19 — Resolve, then validate (variable injection redesign)
+
+Decided 2026-11-14, after the A7 PR (#721): about 20 bugs in 2026-08 to 2026-11 came from
+validating the models before resolving variables and then mutating them (`get_env()` overrides,
+`inject_vars()`). Proposal for 1.0: merge environment overrides and resolve variables on the raw
+data, then validate once. Removes the placeholder-tolerant code, the post-injection rebuilds, the
+environment copy machinery and the injection cache, and addresses A17 and A18.
+
+Full plan, decisions to make and phases: `.claude/docs/plan_resolve_then_validate.md`. Phase 0
+(comparison test `tests/test_resolve_then_validate.py`: current path vs a dict-level reference,
+plus parent links and shared-stack leaks) passes on `main` and fails 18/35 on `main` before #721.
+Phase 1 (2026-12-04): 169 cases (4 stack files, 16 inline stacks, CLI `--var`, model dumps and
+`to_terraform()` output + build files); 160 pass, 3 bugs of today's path found (A20, A21), kept
+as `xfail`. A21 fixed on the same branch; A20 stays `xfail` (unity-catalog quickstart).
+
+## A20 — `core_resources` mutates the models it reads
+
+Found 2026-12-04 by the A19 comparison test (Phase 1). Reading `core_resources` writes into the
+model instead of only deriving from it:
+
+- `Group`, `User` (and `ServicePrincipal` to check) `additional_core_resources` set
+  `principal_id` on their `workspace_permission_assignments` items, so a stack dump differs
+  depending on whether its core resources were read (unity-catalog quickstart).
+- `BaseResource.core_resources` appends the parent to each child's `resource_options.depends_on`
+  in place. If the parent's `resource_name` changes after a first read (a name resolved later), the
+  stale entry is resolved too and the new one appended: `depends_on` lists the job twice (see A21
+  for the trigger).
+
+Why not fixed now: not variable injection itself, same class as A15; Terraform output is otherwise
+correct. Fix: build copies (`model_copy(update=...)`) in `additional_core_resources` and compute
+the dependencies on a copy of `resource_options` (or dedupe), so reading never changes the model.
+
+## A21 — `${{ pipeline.name }}` evaluated before the pipeline name is resolved (done)
+
+Fixed 2026-12-04 on `test/injection-oracle`: `BaseModel.inject_vars()` fetches the expression
+objects from the copy it injects (they pointed to the original, never injected, model), and
+injects the fields in a fixed order (simple values, then models / dicts / lists, each in
+declaration order), and resolves the variables of all simple fields before their expressions
+(fields declared before `name`, found in the #723 reviews). A field that is itself an expression
+is only seen resolved by its children and the fields declared after it (documented in
+`variables.md`). Regression tests: `test_pipeline_name_variable_in_expression`,
+`test_node_name_variable_in_expression`. The comparison
+test cases pass for every `PYTHONHASHSEED` tried (0-9). Original report below.
+
+Found 2026-12-04 by the A19 comparison test (Phase 1), also on `main` before #721 (not a
+regression). With `name: pl-${vars.env}`, a node sink `table_name: x_${{ pipeline.name }}` is
+injected as `x_pl-${vars.env}`: the expression reads the pipeline name before its own variables
+are resolved, and the result isn't resolved again, so a literal `${vars.env}` is deployed. An
+orchestrator `name: job-${{ pipeline.name }}` ends up right only because the orchestrator is
+rebuilt after injection, which triggers the duplicate `depends_on` of A20. The docs use both
+patterns (`docs/concepts/variables.md`).
+
+Nondeterministic: `BaseModel.inject_vars()` iterates `list(self.model_fields_set)`, a set, so
+whether `name` is injected before `nodes` depends on the process hash seed (`PYTHONHASHSEED`
+1, 4, 7, 8 give the right result on the test stack, 0, 2, 3, 5, 6, 9 the wrong one). The same
+stack can deploy a correct table name on one run and a broken one on the next. Any other
+dependency between fields of one model during injection has the same issue.
+
+Fix (0.14.x): iterate the fields in a fixed order (declaration order) so the result is at least
+deterministic, and resolve model-context expressions after the `${vars.x}` pass (or resolve
+the string again until stable); in the A19 design they run in a residual pass on validated
+models.
+
+## A22 — CI: Spark 3 test job can't resolve its Maven packages (done)
+
+Fixed 2026-12-05 on `test/injection-oracle` (PR #723). Not a version issue: the next run passed
+with the same `pyspark-3.5.10` / `delta-spark-3.3.3`, and both artifacts are on Maven Central. Every
+resolver returned "not found" for both artifacts at once, including `delta-spark_2.12:3.3.3`, which
+resolved on `main` before: a transient Maven Central failure. `test.yml` now caches the Spark
+packages (`~/.ivy2`, `~/.ivy2.5.2` for Spark 4), keyed on the installed `pyspark` and
+`delta-spark` versions (they resolve from version ranges), so runs no longer download them each
+time.
+Original report below.
+
+Found 2026-12-05 in the PR #723 review (pre-existing, unrelated to the diff). The
+`tests (3.12, 3)` job fails at collection: Maven can't resolve `spark-avro_2.12:3.5.10` and
+`delta-spark_2.12:3.3.3`, the artifacts derived from the installed pyspark version. Every PR
+and `main` hit it on their next run.
+
+Why not fixed now: CI configuration, outside PR #723's scope. Fix: cap pyspark below 3.5.10 for
+the Spark 3 job, or map the pyspark version to artifacts that exist (delta-spark / spark-avro
+releases lag pyspark patch releases).
+
+## A23 — Shared-writer warning on sink targets that still hold placeholders
+
+Found 2026-12-05 in the PR #723 review (pre-existing). The shared sink check runs at stack
+validation, on sink targets that still contain `${...}` / `${{ }}` placeholders: 50 pipelines
+writing `t_${{ pipeline.name }}` are flagged as one target written by 50 pipelines, while the
+resolved names all differ.
+
+Why not fixed now: same class as A19 (state computed at validation from placeholders); the
+redesign removes it. Fix until then: skip targets that contain placeholders, or run the check on
+the injected stack (`build()` / `to_terraform()`).
+
