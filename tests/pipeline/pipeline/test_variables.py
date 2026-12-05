@@ -70,6 +70,40 @@ def test_pipeline_variables_dict():
     assert pl2.nodes[0].sinks[0].schema_name == "prod"
 
 
+@pytest.mark.parametrize("inplace", [False, True])
+def test_pipeline_name_variable_in_expression(inplace):
+    """`${{ pipeline.name }}` reads the injected pipeline name when the name
+    is itself a variable, on a copy or in place."""
+    pl = models.Pipeline(
+        name="pl-${vars.env}",
+        variables={"env": "dev"},
+        orchestrator={
+            "type": "LAKEFLOW_JOB",
+            "serverless_environment_version": "3",
+            "name": "job-${{ pipeline.name }}",
+        },
+        nodes=[
+            {
+                "name": "brz",
+                "sinks": [
+                    {
+                        "catalog_name": "c",
+                        "schema_name": "s",
+                        "table_name": "x_${{ pipeline.name }}",
+                    }
+                ],
+            }
+        ],
+    )
+    if inplace:
+        pl.inject_vars(inplace=True)
+    else:
+        pl = pl.inject_vars()
+    assert pl.name == "pl-dev"
+    assert pl.nodes[0].sinks[0].table_name == "x_pl-dev"
+    assert pl.orchestrator.name == "job-pl-dev"
+
+
 def _job_tasks(pl):
     return {
         t.task_key: [d.task_key for d in t.depends_on] for t in pl.orchestrator.task

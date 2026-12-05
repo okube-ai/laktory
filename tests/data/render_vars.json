@@ -1,0 +1,1 @@
+{"catalog": "${vars.catalog}", "user": "${current_user.short_name}"}

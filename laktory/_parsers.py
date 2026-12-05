@@ -263,7 +263,7 @@ def _get_settings_value(name):
     """Look up `name` (case-insensitively) among `laktory._settings.settings` fields."""
     from laktory._settings import settings
 
-    _vals = {k.lower(): getattr(settings, k) for k in settings.model_fields.keys()}
+    _vals = {k.lower(): getattr(settings, k) for k in type(settings).model_fields}
     return _vals.get(name.lower())
 
 

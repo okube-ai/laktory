@@ -584,13 +584,7 @@ class BaseModel(_BaseModel, metaclass=ModelMetaclass):
         # unprotected; merging into a new dict first and copying once covers both.
         vars = deepcopy({**(vars or {}), **(self.variables or {})})
 
-        # Fetching objs - subclasses override _inject_vars_objs() to inject
-        # context objects (e.g. pipeline, pipeline_node) without circular imports
         _caller_objs = objs
-        if objs is None:
-            objs = self._inject_vars_objs()
-        else:
-            objs = {**self._inject_vars_objs(), **objs}
 
         # Cache check: skip re-resolution when vars and objs haven't changed
         cache_key = None
@@ -606,9 +600,24 @@ class BaseModel(_BaseModel, metaclass=ModelMetaclass):
             original = self
             self = BaseModel.model_copy(self, deep=True)
 
-        # Inject into field values
+        # Fetching objs - subclasses override _inject_vars_objs() to inject
+        # context objects (e.g. pipeline, pipeline_node) without circular imports.
+        # Fetched from the copy: expressions (e.g. `${{ pipeline.name }}`) must
+        # read the values injected below, not the original model.
+        if objs is None:
+            objs = self._inject_vars_objs()
+        else:
+            objs = {**self._inject_vars_objs(), **objs}
+
+        # Inject into field values, in a fixed order (`model_fields_set` is a
+        # set): simple values first, then models, dicts and lists, each in
+        # declaration order, so that the expressions of children (e.g.
+        # `${{ pipeline.name }}` in a node sink) read resolved values.
         state = self._before_inject_vars()
-        for k in list(self.model_fields_set):
+        fields = [k for k in type(self).model_fields if k in self.model_fields_set]
+        fields += sorted(self.model_fields_set - set(fields))
+        fields.sort(key=lambda k: isinstance(getattr(self, k), (BaseModel, dict, list)))
+        for k in fields:
             if k == "variables":
                 continue
             # Frozen fields (e.g. `type` literals) are constants and can
