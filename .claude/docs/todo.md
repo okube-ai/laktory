@@ -368,8 +368,10 @@ the dependencies on a copy of `resource_options` (or dedupe), so reading never c
 Fixed 2026-12-04 on `test/injection-oracle`: `BaseModel.inject_vars()` fetches the expression
 objects from the copy it injects (they pointed to the original, never injected, model), and
 injects the fields in a fixed order (simple values, then models / dicts / lists, each in
-declaration order), and resolves the variables of an expression's result (fields declared before
-`name`, found in the #723 review). Regression tests: `test_pipeline_name_variable_in_expression`,
+declaration order), and resolves the variables of all simple fields before their expressions
+(fields declared before `name`, found in the #723 reviews). A field that is itself an expression
+is only seen resolved by its children and the fields declared after it (documented in
+`variables.md`). Regression tests: `test_pipeline_name_variable_in_expression`,
 `test_node_name_variable_in_expression`. The comparison
 test cases pass for every `PYTHONHASHSEED` tried (0-9). Original report below.
 
@@ -398,7 +400,9 @@ Fixed 2026-12-05 on `test/injection-oracle` (PR #723). Not a version issue: the 
 with the same `pyspark-3.5.10` / `delta-spark-3.3.3`, and both artifacts are on Maven Central. Every
 resolver returned "not found" for both artifacts at once, including `delta-spark_2.12:3.3.3`, which
 resolved on `main` before: a transient Maven Central failure. `test.yml` now caches the Spark
-packages (`~/.ivy2`, `~/.ivy2.5.2` for Spark 4), so runs no longer download them each time.
+packages (`~/.ivy2`, `~/.ivy2.5.2` for Spark 4), keyed on the installed `pyspark` and
+`delta-spark` versions (they resolve from version ranges), so runs no longer download them each
+time.
 Original report below.
 
 Found 2026-12-05 in the PR #723 review (pre-existing, unrelated to the diff). The

@@ -250,15 +250,6 @@ def _resolve_value(o, vars, objs, stringify=False, expressions=True):
         # Resolve the variable value
         resolved_value = _resolve_expression(expr, vars, objs)
 
-        # An expression may read a model field not injected yet (e.g.
-        # `${{ pipeline_node.name }}` in a field declared before `name`):
-        # resolve the variables of its result. Expressions aren't resolved
-        # again, as they could reference each other.
-        if isinstance(resolved_value, str) and "${" in resolved_value:
-            resolved_value = _resolve_value(
-                resolved_value, vars, objs, stringify, expressions=False
-            )
-
         # Update the value with the resolved value
         if isinstance(resolved_value, str):
             o = o.replace(match.group(0), resolved_value)
