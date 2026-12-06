@@ -75,7 +75,19 @@ environments:
 - `/.laktory/` for pipelines with a `LAKEFLOW_JOB` or `LAKEFLOW_DECLARATIVE_PIPELINE` orchestrator: an absolute path resolved on DBFS on Databricks compute
 - `./.laktory/` otherwise (local execution, including the `SPARK_DECLARATIVE_PIPELINE` orchestrator), relative to the current working directory
 
-Pipeline checkpoints are stored under `{runtime_root}/pipelines/{pipeline_name}/`.
+Pipeline checkpoints are stored under `{runtime_root}/pipelines/{pipeline_name}/{node_name}/checkpoints/`, one per sink (`sink-{hash of the sink table or path}`) and one for the node expectations (`expectations-{hash of the node sinks}`, or of its sources for a node without sinks). Since checkpoints are keyed on the tables they write, the environments (or stacks) of a workspace can run a pipeline of the same name without sharing checkpoints, as long as each writes its own tables.
+
+To keep the runtime artifacts of each environment apart anyway (e.g. to delete them with the environment), set `runtime_root` per environment:
+
+```yaml title="stack.yaml"
+environments:
+  dev:
+    settings:
+      runtime_root: /Volumes/dev/laktory/runtime/
+  prd:
+    settings:
+      runtime_root: /Volumes/prd/laktory/runtime/
+```
 
 New Databricks workspaces don't support DBFS, so the `/.laktory/` default doesn't work there. On a workspace without DBFS, set `runtime_root` explicitly to a path under a [Unity Catalog Volume](https://docs.databricks.com/en/sql/language-manual/sql-ref-volumes.html) - the best alternative, since Volumes are exposed via an automatic FUSE mount on all Databricks compute (classic and serverless), so checkpoint read/write/purge all work through the plain filesystem with nothing else to configure:
 

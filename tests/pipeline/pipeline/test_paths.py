@@ -49,8 +49,73 @@ def test_node_checkpoint_path(tmp_path):
     pl = _get_pl(tmp_path)
     for node in pl.nodes:
         assert node.expectations_checkpoint_path == (
-            tmp_path / node.name / "checkpoints" / "expectations"
+            tmp_path
+            / node.name
+            / "checkpoints"
+            / f"expectations-{node._expectations_uuid}"
         )
+    # Stable across processes (sha1 of the sink targets)
+    assert pl.nodes[0].expectations_checkpoint_path.name == (
+        "expectations-7d0b3794-dcd7-1e69-eb10-09755fc19c2c"
+    )
+
+
+def _expectations_path(sinks=None, sources=None):
+    pl = models.Pipeline(
+        name="pl",
+        root_path="/root",
+        nodes=[
+            models.PipelineNode(
+                name="slv",
+                sources=sources or [{"table_name": "cat.sch.brz"}],
+                sinks=sinks or [],
+            )
+        ],
+    )
+    return pl.nodes[0].expectations_checkpoint_path.as_posix()
+
+
+def test_node_checkpoint_path_scoped_by_sinks():
+    """Environments (or stacks) running a pipeline of the same name in a
+    workspace don't share the expectations checkpoint when they write
+    different tables, as with sink checkpoints."""
+    dev = _expectations_path(sinks=[{"table_name": "dev.sch.slv"}])
+    prd = _expectations_path(sinks=[{"table_name": "prd.sch.slv"}])
+    assert dev != prd
+    assert dev.startswith("/root/slv/checkpoints/expectations-")
+
+    # Same targets, in any order: same checkpoint
+    a = {"table_name": "dev.sch.slv"}
+    b = {"table_name": "dev.sch.slv_copy"}
+    assert _expectations_path(sinks=[a, b]) == _expectations_path(sinks=[b, a])
+
+    # Only the targets matter, not the sources
+    assert _expectations_path(
+        sinks=[a], sources=[{"table_name": "x.y.z"}]
+    ) == _expectations_path(sinks=[a])
+
+
+def test_node_checkpoint_path_scoped_by_sources():
+    """A node without sinks is keyed on its sources."""
+    dev = _expectations_path(sources=[{"table_name": "dev.sch.brz"}])
+    prd = _expectations_path(sources=[{"table_name": "prd.sch.brz"}])
+    assert dev != prd
+
+
+def test_node_checkpoint_path_explicit():
+    pl = models.Pipeline(
+        name="pl",
+        nodes=[
+            models.PipelineNode(
+                name="slv",
+                expectations_checkpoint_path="/chk/slv",
+                sinks=[{"table_name": "dev.sch.slv"}],
+            )
+        ],
+    )
+    assert pl.nodes[0].expectations_checkpoint_path.as_posix() == "/chk/slv"
+    dump = pl.model_dump(mode="json")
+    assert dump["nodes"][0]["expectations_checkpoint_path"] == "/chk/slv"
 
 
 def test_sink_checkpoint_path(tmp_path):

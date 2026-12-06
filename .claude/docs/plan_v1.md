@@ -1,6 +1,8 @@
 # Plan — Laktory 1.0 (#697)
 
-Status: proposed (2026-10-22). Current version: 0.13.2 (unreleased).
+Status: proposed (2026-10-22). Current version: 0.14.0 (unreleased).
+Updated 2026-12-06: A19 (variable injection redesign) added to 0.15, so the rehearsal release
+moves from 0.15 to 0.16.
 
 ## Goal
 
@@ -14,7 +16,8 @@ how deprecations work) is written down before the version number changes.
   section, including the 0.13.1 *patch* (default Terraform provider constraint raised to
   `>=1.137.0`). A stability promise needs a history of keeping it.
 - **Known breaking items still open**: A4, A7, A9, A11 (`REPLACE` as default reset mode) and
-  the A8 removal, all decided 2026-10-22/24 (see `todo.md`). A3 and A12 were dropped. Changing a
+  the A8 removal, all decided 2026-10-22/24 (see `todo.md`). A3 and A12 were dropped. A19
+  (variable injection redesign) was added on 2026-11-14. Changing a
   default after 1.0 is a breaking change; adding a feature is not.
 
 ## Workstreams
@@ -23,7 +26,7 @@ how deprecations work) is written down before the version number changes.
 
 - From 0.14 on, no breaking changes in patch releases. Raising the minimum Terraform provider
   version counts as breaking and only happens in a minor.
-- **1.0 gate**: one minor release (target 0.15) whose "Breaking changes" section only contains
+- **1.0 gate**: one minor release (target 0.16) whose "Breaking changes" section only contains
   removals announced in a previous release.
 
 ### W2 — Land the breaking changes in 0.14
@@ -36,6 +39,21 @@ how deprecations work) is written down before the version number changes.
 | A8 | Remove legacy `full_refresh` everywhere (Python API, job script, Airflow, reserved name) + rename SDP orchestrator `execute(full_refresh)` to `refresh` | Decided 2026-10-22, 0.15. Old jobs/triggers passing `full_refresh=true` will then run incrementally silently: explicit CHANGELOG upgrade note |
 
 Under 0.x a minor may break, so A4 (flagged "major only") goes in 0.14 rather than 1.0. A12 (strict name prefix) was dropped on 2026-10-23: see `todo.md`.
+
+### W2b — Variable injection redesign in 0.15 (A19)
+
+Decided 2026-12-06. A19 replaces the current variable injection: overrides are merged and
+variables resolved on the raw stack data, then the stack is validated once (plan:
+`plan_resolve_then_validate.md`). It is breaking (deep merge of environment overrides,
+`inject_vars()` returns a new model), so it can't land in the rehearsal release or in 1.0.
+
+- **Not in 0.14**: 0.14 ships today's injection, with the bugs fixed in #721, #723 and #724 and
+  checked by the comparison test and the live e2e (2026-12-05). Adding the redesign would delay
+  0.14 by the riskiest item, on top of A9 and A11.
+- **0.15**: Phases 2-3 of the plan (decisions, implementation behind the comparison test,
+  removal of the old machinery). Breaking changes and upgrade notes in the CHANGELOG.
+- Python API removals (e.g. `inject_vars(inplace=True)`) can instead be deprecated in 0.15
+  (W3) and removed in 0.16, which the W1 gate allows (removal announced in a previous release).
 
 ### W3 — Deprecation mechanism
 
@@ -57,7 +75,9 @@ Under 0.x a minor may break, so A4 (flagged "major only") goes in 0.14 rather th
   non-Databricks execution. See `todo.md`.
 - **A13** (decided 2026-10-24): `runtime_root` single default `/laktory/` (bug #716, breaking,
   0.14) + run-time guided error on `DBFS_DISABLED` (additive). No build-time failure: legacy
-  workspaces still have DBFS.
+  workspaces still have DBFS. Checkpoint scoping by stack /
+  env (A13 #3) decided 2026-12-06: no move of the runtime root; the expectations checkpoint,
+  the only one not keyed on its target, is keyed on the node sinks in 0.14 (see `todo.md`).
 - **A14**: quickstarts on a Unity Catalog Volume so they run as-is on new workspaces (adoption,
   not a blocker).
 - Not blockers (additive or bug fixes): #680, #710, A2, A5, A10.
@@ -102,8 +122,9 @@ Write a `docs/concepts/stability.md` (or similar) page stating what is covered b
 | Release | Content |
 |---------|---------|
 | 0.14 | W2 (A7, A9 with alias, A4), A11 `REPLACE` default, A13 / #716 runtime root, W3 helper, W6 Python 3.11+, W7 versioned docs, W4 decisions |
-| 0.15 | Rehearsal: no new breaking changes. A8 removal (announced), W5 stability page, draft migration guide |
-| 1.0 | 0.15 + finalized migration guide and announcement |
+| 0.15 | W2b: A19 variable injection redesign (breaking). A8 removal and A9 alias removal (announced in 0.14) |
+| 0.16 | Rehearsal: no new breaking changes, only removals announced in 0.15. W5 stability page, draft migration guide |
+| 1.0 | 0.16 + finalized migration guide and announcement |
 
 ## Open questions
 

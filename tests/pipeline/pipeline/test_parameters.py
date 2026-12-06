@@ -73,6 +73,7 @@ def test_checkpoint_per_parameter_value():
     # Deployed config: the checkpoint is derived at run time, once resolved
     config = pl.orchestrator.config_file.content_dict
     assert config["nodes"][0]["sinks"][0]["checkpoint_path"] is None
+    assert config["nodes"][0]["expectations_checkpoint_path"] is None
     assert config["parameters"] == {"client": {}, "region": {"default": "eu"}}
 
     pl = models.Pipeline.model_validate_json(json.dumps(config))
@@ -82,6 +83,13 @@ def test_checkpoint_per_parameter_value():
     }
     assert paths["acme"] != paths["globex"]
     assert all(str(p).startswith(str(pl.nodes[0].root_path)) for p in paths.values())
+
+    # Expectations checkpoint, keyed on the resolved sinks
+    paths = {
+        c: pl.resolve_parameters({"client": c}).nodes[0].expectations_checkpoint_path
+        for c in ["acme", "globex"]
+    }
+    assert paths["acme"] != paths["globex"]
 
 
 def test_explicit_checkpoint_kept():
