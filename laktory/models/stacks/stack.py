@@ -914,6 +914,32 @@ class Stack(BaseModel):
 
         return db_provider, wc, username
 
+    def _get_resolved_env(self, env_name: str | None, vars: dict = None):
+        """
+        Stack of environment `env_name`, as deployed: environment overrides
+        merged, `vars` (e.g. CLI `--var`) merged over the stack and
+        environment variables, `settings.workspace_root` and
+        `${current_user.x}` resolved, and variables injected. Used by
+        `build()`, `to_terraform()` and the `Dispatcher`, so that they all
+        resolve the same names.
+
+        Returns the injected stack and the `(db_provider, workspace_client,
+        username)` of `_resolve_workspace_root()`.
+        """
+        env = self.get_env(env_name=env_name)
+        if vars:
+            env = env.model_copy(update={"variables": {**env.variables, **vars}})
+
+        # Must run before `env.inject_vars()`: that call also caches
+        # `core_resources` (and any `depends_on` baked into it) on every
+        # resource in the stack, so resolving `workspace_root` afterward
+        # would leave resource names computed from the not-yet-resolved
+        # root frozen in already-cached `depends_on` entries, out of sync
+        # with the final resource names.
+        resolved = self._resolve_workspace_root(env, env_name)
+
+        return env.inject_vars(), resolved
+
     def build(self, env_name: str | None, inject_vars: bool = True, vars: dict = None):
         """
         Build stack artifacts before preview or deploy.
@@ -937,24 +963,14 @@ class Stack(BaseModel):
 
         logger.info("Building artifacts...")
 
-        env = self.get_env(env_name=env_name)
+        # Gated on `inject_vars` because `to_terraform()` calls
+        # `env.build(env_name=None, inject_vars=False)` internally on an
+        # already-resolved `env` - that internal call must not resolve it again
+        # with the wrong (None) env_name.
         if inject_vars:
-            if vars:
-                env = env.model_copy(update={"variables": {**env.variables, **vars}})
-            # Gated on `inject_vars` (not just run unconditionally) because
-            # `to_terraform()` calls `env.build(env_name=None, inject_vars=False)`
-            # internally on an already-resolved `env` - that internal call must
-            # not re-run this with the wrong (None) env_name; to_terraform()
-            # resolves it separately, beforehand, with its own correct env_name.
-            #
-            # Must run before `env.inject_vars()`: that call also caches
-            # `core_resources` (and any `depends_on` baked into it) on every
-            # resource in the stack, so resolving `workspace_root` afterward
-            # would leave resource names computed from the not-yet-resolved
-            # root frozen in already-cached `depends_on` entries, out of sync
-            # with the final resource names.
-            self._resolve_workspace_root(env, env_name)
-            env = env.inject_vars()
+            env, _ = self._get_resolved_env(env_name, vars=vars)
+        else:
+            env = self.get_env(env_name=env_name)
 
         if env.resources is None:
             return
@@ -1210,14 +1226,9 @@ class Stack(BaseModel):
         """
         from laktory.models.stacks.terraformstack import TerraformStack
 
-        env = self.get_env(env_name=env_name)
-        if vars:
-            env = env.model_copy(update={"variables": {**env.variables, **vars}})
-        # Must run before `env.inject_vars()` - see the comment in `build()`.
-        _resolved_provider, _resolved_wc, _resolved_username = (
-            self._resolve_workspace_root(env, env_name)
+        env, (_resolved_provider, _resolved_wc, _resolved_username) = (
+            self._get_resolved_env(env_name, vars=vars)
         )
-        env = env.inject_vars()
         env.build(env_name=None, inject_vars=False)
 
         # Providers

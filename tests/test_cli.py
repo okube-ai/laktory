@@ -519,6 +519,9 @@ class _Dispatcher:
     def __init__(self, *args, **kwargs):
         pass
 
+    def get_runner(self, *args):
+        pass
+
     def get_resource_ids(self):
         pass
 
@@ -643,3 +646,61 @@ def test_job_runner_parameters():
         "job_parameters": {"refresh": "full"},
         "only": ["node-a"],
     }
+
+
+def _run_stack(tmp_path, *args):
+    """Run `laktory run` with the actual Dispatcher on a stack whose job name
+    is a variable, without calling Databricks. Returns the result, the names
+    of the jobs run and the mocked `get_id`."""
+    from laktory.dispatcher.databricksjobrunner import DatabricksJobRunner
+
+    stack_file = tmp_path / "stack.yaml"
+    stack_file.write_text(
+        """
+name: s
+resources:
+  databricks_jobs:
+    job-x:
+      name: job-x-${vars.suffix}
+variables:
+  suffix: base
+environments:
+  dev:
+    variables:
+      suffix: dev
+"""
+    )
+    ran = []
+    with (
+        patch.object(DatabricksJobRunner, "get_id") as get_id,
+        patch.object(
+            DatabricksJobRunner, "run", lambda self, **kwargs: ran.append(self.name)
+        ),
+    ):
+        result = runner.invoke(
+            app, ["run", "--env", "dev", "--filepath", str(stack_file), *args]
+        )
+    return result, ran, get_id
+
+
+def test_run_job_cli_vars(tmp_path):
+    """`--var` overrides resolve the job name, as when deployed."""
+    result, ran, get_id = _run_stack(
+        tmp_path, "--databricks-job", "job-x-cli", "--var", "suffix=cli"
+    )
+    assert result.exit_code == 0, result.output
+    assert ran == ["job-x-cli"]
+    get_id.assert_called_once()
+
+
+def test_run_unknown_job(tmp_path):
+    """An unknown name fails before any resource id is fetched, listing the
+    available names."""
+    result, ran, get_id = _run_stack(tmp_path, "--databricks-job", "job-x-base")
+    assert result.exit_code != 0
+    assert isinstance(result.exception, ValueError)
+    assert str(result.exception) == (
+        "No Databricks job 'job-x-base' in environment 'dev'. Available: job-x-dev."
+    )
+    assert ran == []
+    get_id.assert_not_called()

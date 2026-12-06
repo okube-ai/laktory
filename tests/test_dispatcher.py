@@ -145,3 +145,71 @@ def test_dispatcher_env_change():
 
     dispatcher.env = None
     assert "job-pl-job-default" in dispatcher.resources
+
+
+def test_dispatcher_vars():
+    """`vars` (e.g. CLI `--var`) override the stack and environment
+    variables, as in `Stack.to_terraform()`."""
+    dispatcher = Dispatcher(stack=get_vars_stack(), env="prd", vars={"env": "cli"})
+    assert sorted(dispatcher.resources) == [
+        "dlt-x-cli",
+        "job-pl-job-cli",
+        "job-x-cli",
+        "pl-ldp-cli",
+    ]
+
+
+def test_dispatcher_current_user(monkeypatch):
+    """`${current_user.x}` in a name is resolved, as in
+    `Stack.to_terraform()`."""
+    from types import SimpleNamespace
+
+    from laktory._current_user import current_user
+    from laktory.models.stacks import stack as stack_module
+
+    user = SimpleNamespace(user_name="jane.doe@okube.ai", display_name="Jane Doe")
+    monkeypatch.setattr(current_user, "user_name", current_user.user_name)
+    monkeypatch.setattr(current_user, "display_name", current_user.display_name)
+    monkeypatch.setattr(
+        stack_module,
+        "_resolve_databricks_provider_and_user",
+        lambda env: (object(), None, user),
+    )
+
+    stack = models.Stack(
+        name="s",
+        resources={
+            "databricks_jobs": {
+                "job": {"name": "job-${current_user.short_name}"},
+            },
+        },
+    )
+    dispatcher = Dispatcher(stack=stack)
+    assert list(dispatcher.resources) == ["job-jane_doe"]
+
+
+def test_dispatcher_get_runner():
+    """An unknown name, or the name of a resource of the other kind, is a
+    `ValueError` listing the available names."""
+    dispatcher = Dispatcher(stack=get_vars_stack(), env="dev")
+
+    assert dispatcher.get_runner("job-x-dev-o", DatabricksJobRunner).name == (
+        "job-x-dev-o"
+    )
+    assert dispatcher.get_runner("pl-ldp-dev", DatabricksPipelineRunner).name == (
+        "pl-ldp-dev"
+    )
+
+    with pytest.raises(ValueError) as e:
+        dispatcher.run_databricks_job("job-x-${vars.env}")
+    assert str(e.value) == (
+        "No Databricks job 'job-x-${vars.env}' in environment 'dev'. "
+        "Available: job-pl-job-dev, job-x-dev-o."
+    )
+
+    with pytest.raises(ValueError) as e:
+        dispatcher.run_databricks_pipeline("job-x-dev-o")
+    assert str(e.value) == (
+        "No Databricks pipeline 'job-x-dev-o' in environment 'dev'. "
+        "Available: dlt-x-dev, pl-ldp-dev."
+    )
