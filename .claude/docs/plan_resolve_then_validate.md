@@ -1,6 +1,6 @@
 # Resolve, then validate: variable injection redesign (1.0)
 
-Status: proposed 2026-11-14, after the A7 PR (#721). Phase 0 done; Phase 1 done 2026-12-04.
+Status: proposed 2026-11-14, after the A7 PR (#721). Phase 0 done; Phase 1 done 2026-12-04. The 0.14 live e2e (`scratch/e2e/varinj/`) passed 2026-12-05. Phases 2-3 (the redesign itself) not started.
 Tracked as A19 in `todo.md`.
 
 ## Problem

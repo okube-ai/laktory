@@ -48,12 +48,24 @@ class Dispatcher:
         self.stack = stack
         self._env = env
         self._wc = None
+        self._env_stack = None
         self.resources = {}
 
         self.init_resources()
 
+    @property
+    def env_stack(self) -> Stack:
+        """Stack of the selected environment, with variables injected"""
+        if self._env_stack is None:
+            self._env_stack = self.stack.get_env(env_name=self.env).inject_vars()
+        return self._env_stack
+
     def init_resources(self):
-        """Set resource for each of the resources defined in the stack"""
+        """
+        Set resource for each of the resources defined in the stack. Names are
+        read from the stack of the selected environment, with variables
+        injected, so they match the deployed resources.
+        """
 
         from laktory.models.pipeline.orchestrators.lakeflowdeclarativepipelineorchestrator import (
             LakeflowDeclarativePipelineOrchestrator,
@@ -62,7 +74,10 @@ class Dispatcher:
             LakeflowJobOrchestrator,
         )
 
-        for k, pl in self.stack.resources.pipelines.items():
+        self.resources = {}
+        resources = self.env_stack.resources
+
+        for k, pl in resources.pipelines.items():
             if not pl.resource_options.is_enabled:
                 continue
 
@@ -76,14 +91,14 @@ class Dispatcher:
                     dispatcher=self, name=pl.orchestrator.name
                 )
 
-        for k, pl in self.stack.resources.databricks_pipelines.items():
+        for k, pl in resources.databricks_pipelines.items():
             if not pl.resource_options.is_enabled:
                 continue
             self.resources[pl.name] = DatabricksPipelineRunner(
                 dispatcher=self, name=pl.name
             )
 
-        for k, job in self.stack.resources.databricks_jobs.items():
+        for k, job in resources.databricks_jobs.items():
             if not job.resource_options.is_enabled:
                 continue
             self.resources[job.name] = DatabricksJobRunner(
@@ -104,6 +119,8 @@ class Dispatcher:
         """Set environment"""
         self._env = value
         self._wc = None
+        self._env_stack = None
+        self.init_resources()
 
     # ----------------------------------------------------------------------- #
     # Workspace Client                                                        #
@@ -117,11 +134,12 @@ class Dispatcher:
         )
 
         if self._wc is None:
-            env = self.stack.get_env(env_name=self.env).inject_vars()
             db_provider = next(
                 (
                     _r
-                    for r in env.resources._get_all(providers_only=True).values()
+                    for r in self.env_stack.resources._get_all(
+                        providers_only=True
+                    ).values()
                     for _r in r.core_resources
                     if isinstance(_r, DatabricksProvider)
                 ),
