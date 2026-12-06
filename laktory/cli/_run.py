@@ -4,6 +4,8 @@ import typer
 
 from laktory.cli._common import CLIController
 from laktory.cli.app import app
+from laktory.dispatcher.databricksjobrunner import DatabricksJobRunner
+from laktory.dispatcher.databrickspipelinerunner import DatabricksPipelineRunner
 from laktory.dispatcher.dispatcher import Dispatcher
 from laktory.models.pipeline.pipeline import RESERVED_PARAMETER_NAMES
 
@@ -172,8 +174,17 @@ def run(
         var_file_path=var_file,
     )
     with controller.stack_errors():
-        dispatcher = Dispatcher(stack=controller.stack, env=controller.env)
-        dispatcher.get_resource_ids()
+        dispatcher = Dispatcher(
+            stack=controller.stack,
+            env=controller.env,
+            vars=controller.cli_vars or None,
+        )
+    # Check the name before getting the id of each resource
+    dispatcher.get_runner(
+        databricks_job or databricks_pipeline,
+        DatabricksJobRunner if databricks_job else DatabricksPipelineRunner,
+    )
+    dispatcher.get_resource_ids()
 
     if databricks_job:
         job_parameters = {}

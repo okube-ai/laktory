@@ -21,6 +21,9 @@ class Dispatcher:
         Stack object
     env
         Selected environment
+    vars
+        Variables overriding the stack and environment variables, e.g. the
+        `--var` / `--var-file` of `laktory run`.
 
     Examples
     --------
@@ -44,16 +47,33 @@ class Dispatcher:
     ```
     """
 
-    def __init__(self, stack: Stack = None, env: str = None):
+    def __init__(self, stack: Stack = None, env: str = None, vars: dict = None):
         self.stack = stack
         self._env = env
+        self.vars = vars
         self._wc = None
+        self._env_stack = None
         self.resources = {}
 
         self.init_resources()
 
+    @property
+    def env_stack(self) -> Stack:
+        """
+        Stack of the selected environment as deployed: `vars` merged,
+        `settings.workspace_root` and `${current_user.x}` resolved and
+        variables injected, as in `Stack.to_terraform()`.
+        """
+        if self._env_stack is None:
+            self._env_stack, _ = self.stack._get_resolved_env(self.env, vars=self.vars)
+        return self._env_stack
+
     def init_resources(self):
-        """Set resource for each of the resources defined in the stack"""
+        """
+        Set resource for each of the resources defined in the stack. Names are
+        read from the stack of the selected environment, with variables
+        injected, so they match the deployed resources.
+        """
 
         from laktory.models.pipeline.orchestrators.lakeflowdeclarativepipelineorchestrator import (
             LakeflowDeclarativePipelineOrchestrator,
@@ -62,7 +82,10 @@ class Dispatcher:
             LakeflowJobOrchestrator,
         )
 
-        for k, pl in self.stack.resources.pipelines.items():
+        self.resources = {}
+        resources = self.env_stack.resources
+
+        for k, pl in resources.pipelines.items():
             if not pl.resource_options.is_enabled:
                 continue
 
@@ -76,14 +99,14 @@ class Dispatcher:
                     dispatcher=self, name=pl.orchestrator.name
                 )
 
-        for k, pl in self.stack.resources.databricks_pipelines.items():
+        for k, pl in resources.databricks_pipelines.items():
             if not pl.resource_options.is_enabled:
                 continue
             self.resources[pl.name] = DatabricksPipelineRunner(
                 dispatcher=self, name=pl.name
             )
 
-        for k, job in self.stack.resources.databricks_jobs.items():
+        for k, job in resources.databricks_jobs.items():
             if not job.resource_options.is_enabled:
                 continue
             self.resources[job.name] = DatabricksJobRunner(
@@ -104,6 +127,8 @@ class Dispatcher:
         """Set environment"""
         self._env = value
         self._wc = None
+        self._env_stack = None
+        self.init_resources()
 
     # ----------------------------------------------------------------------- #
     # Workspace Client                                                        #
@@ -117,11 +142,12 @@ class Dispatcher:
         )
 
         if self._wc is None:
-            env = self.stack.get_env(env_name=self.env).inject_vars()
             db_provider = next(
                 (
                     _r
-                    for r in env.resources._get_all(providers_only=True).values()
+                    for r in self.env_stack.resources._get_all(
+                        providers_only=True
+                    ).values()
                     for _r in r.core_resources
                     if isinstance(_r, DatabricksProvider)
                 ),
@@ -135,6 +161,45 @@ class Dispatcher:
     # ----------------------------------------------------------------------- #
     # Resources                                                               #
     # ----------------------------------------------------------------------- #
+
+    def get_runner(
+        self,
+        name: str,
+        runner_type: type[DatabricksJobRunner] | type[DatabricksPipelineRunner],
+    ) -> DatabricksJobRunner | DatabricksPipelineRunner:
+        """
+        Runner of the job or pipeline `name`.
+
+        Parameters
+        ----------
+        name:
+            Name of the job or pipeline, as deployed (variables resolved)
+        runner_type:
+            `DatabricksJobRunner` or `DatabricksPipelineRunner`
+
+        Returns
+        -------
+        :
+            Runner
+
+        Raises
+        ------
+        ValueError
+            If the stack has no job or pipeline `name` in the selected
+            environment.
+        """
+        runner = self.resources.get(name)
+        if not isinstance(runner, runner_type):
+            kind = "job" if runner_type is DatabricksJobRunner else "pipeline"
+            names = sorted(
+                k for k, r in self.resources.items() if isinstance(r, runner_type)
+            )
+            env = f" in environment '{self.env}'" if self.env else ""
+            raise ValueError(
+                f"No Databricks {kind} '{name}'{env}. Available: "
+                f"{', '.join(names) or 'none'}."
+            )
+        return runner
 
     def get_resource_ids(self, env=None):
         """
@@ -164,7 +229,7 @@ class Dispatcher:
         **kwargs:
             Keyword arguments passed to `JobRunner.run()`
         """
-        job = self.resources[job_name]
+        job = self.get_runner(job_name, DatabricksJobRunner)
         job.run(*args, **kwargs)
 
     def run_databricks_pipeline(self, pipeline_name: str, *args, **kwargs):
@@ -180,5 +245,5 @@ class Dispatcher:
         **kwargs:
             Keyword arguments passed to `JobRunner.run()`
         """
-        pl = self.resources[pipeline_name]
+        pl = self.get_runner(pipeline_name, DatabricksPipelineRunner)
         pl.run(*args, **kwargs)
