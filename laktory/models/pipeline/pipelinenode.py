@@ -1,4 +1,6 @@
+import hashlib
 import importlib
+import uuid
 import warnings
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,7 @@ from laktory.models.datasinks import DataSinksUnion
 from laktory.models.datasinks import TableDataSink
 from laktory.models.datasinks.basedatasink import purge_checkpoint
 from laktory.models.datasources import BaseDataSource
+from laktory.models.datasources import DataFrameDataSource
 from laktory.models.datasources import DataSourcesUnion
 from laktory.models.datasources import PipelineNodeDataSource
 from laktory.models.datasources import TableDataSource
@@ -129,7 +132,7 @@ class PipelineNode(BaseModel, PipelineChild):
         [],
         description="List of data expectations. Can trigger warnings, drop invalid records or fail a pipeline.",
     )
-    expectations_checkpoint_path_: str | Path = Field(
+    expectations_checkpoint_path_: str | Path | None = Field(
         None,
         description="Path to which the checkpoint file for which expectations on a streaming dataframe should be written.",
         validation_alias=AliasChoices(
@@ -391,8 +394,21 @@ class PipelineNode(BaseModel, PipelineChild):
 
         return Path(settings.runtime_root) / self.name
 
-    @field_serializer("root_path", "expectations_checkpoint_path", when_used="json")
+    @field_serializer("root_path", when_used="json")
     def serialize_path(self, value: Path) -> str:
+        return value.as_posix()
+
+    @field_serializer("expectations_checkpoint_path", when_used="json")
+    def serialize_expectations_checkpoint_path(self, value: Path | None) -> str | None:
+        if value is None:
+            return None
+        # Derived from a sink or source resolved at run time
+        # (`${params.<name>}`): left out of the dump so that it's derived again
+        # once resolved and each run gets its own checkpoint
+        if not self.expectations_checkpoint_path_ and any(
+            "${params." in _id for _id in self._expectations_ids
+        ):
+            return None
         return value.as_posix()
 
     # ----------------------------------------------------------------------- #
@@ -577,9 +593,37 @@ class PipelineNode(BaseModel, PipelineChild):
             return Path(self.expectations_checkpoint_path_)
 
         if self.root_path:
-            return Path(self.root_path) / "checkpoints/expectations"
+            return (
+                Path(self.root_path)
+                / "checkpoints"
+                / (f"expectations-{self._expectations_uuid}")
+            )
 
         return None
+
+    @property
+    def _expectations_ids(self) -> list[str]:
+        """Ids the expectations checkpoint is keyed on: the node sinks, or its
+        sources for a node without sinks (except in-memory DataFrames, whose
+        id requires their schema)."""
+        if self.all_sinks:
+            return sorted(s._id for s in self.all_sinks)
+        return sorted(
+            s._id for s in self.data_sources if not isinstance(s, DataFrameDataSource)
+        )
+
+    @property
+    def _expectations_uuid(self) -> str:
+        """
+        Hash of the node sinks (or sources), so that environments and stacks
+        running a pipeline of the same name in a workspace, each writing its
+        own tables, don't share the expectations checkpoint (each would skip
+        the batches the other already checked). Same as the sink checkpoints,
+        keyed on their target.
+        """
+        _id = "\n".join(self._expectations_ids)
+        hash_digest = hashlib.sha1(_id.encode()).hexdigest()
+        return str(uuid.UUID(hash_digest[:32]))
 
     @property
     def checks(self):
