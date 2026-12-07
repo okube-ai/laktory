@@ -1,6 +1,6 @@
-# Resolve, then validate: variable injection redesign (1.0)
+# Resolve, then validate: variable injection redesign (0.15)
 
-Status: proposed 2026-11-14, after the A7 PR (#721). Phase 0 done; Phase 1 done 2026-12-04. The 0.14 live e2e (`scratch/e2e/varinj/`) passed 2026-12-05. Phases 2-3 (the redesign itself) not started.
+Status: proposed 2026-11-14, after the A7 PR (#721). Phase 0 done; Phase 1 done 2026-12-04. The 0.14 live e2e (`scratch/e2e/varinj/`) passed 2026-12-05. Phases 2-3 (the redesign itself) not started, planned for 0.15 (decided 2026-12-06, `plan_v1.md` W2b).
 Tracked as A19 in `todo.md`.
 
 ## Problem
@@ -141,8 +141,9 @@ resolve -> validate, returning a new model.
   `laktory/models/stacks/_resolve.py`), with the decisions above, and switch `Stack.get_env()` /
   `to_terraform()` / `build()` and the CLI to it. Keep the comparison test running against the
   old path while both exist.
-- **Phase 3 - remove the old machinery** (list above), release as part of 1.0 with the breaking
-  changes (merge semantics, `inject_vars()` return value).
+- **Phase 3 - remove the old machinery** (list above), release in 0.15 with the breaking
+  changes (merge semantics, `inject_vars()` return value). Python API removals (e.g.
+  `inject_vars(inplace=True)`) may be deprecated in 0.15 and removed in 0.16.
 
 ## Risks
 
@@ -151,7 +152,7 @@ resolve -> validate, returning a new model.
 - Performance: one validation per environment instead of one plus in-place injection; to measure
   on a large stack (the A7 benchmark: 200 pipelines x 20 nodes).
 - Behaviour changes users relied on (merge depth, `inject_vars(inplace=True)`), to list in the
-  1.0 breaking changes.
+  0.15 breaking changes.
 
 ## Recommendation for 0.14
 
