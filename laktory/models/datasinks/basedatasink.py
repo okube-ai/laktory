@@ -4,6 +4,7 @@ import random
 import shutil
 import time
 import uuid
+import warnings
 from pathlib import Path
 from typing import Any
 from typing import Literal
@@ -631,12 +632,14 @@ class BaseDataSink(BaseModel, PipelineChild):
         """
         return self._streaming_progress
 
-    def _await_streaming_query(self, query, poll_seconds: float = 10) -> None:
+    def _await_streaming_query(self, query, poll_seconds: float = 1) -> None:
         """
         Wait for a streaming query to terminate and keep the progress of each of its
         micro-batches: `query.recentProgress` only retains the last ones
         (`spark.sql.streaming.numRecentProgressUpdates`, 100 by default), so it is read
-        while the query runs.
+        while the query runs, every `poll_seconds`. Micro-batches that dropped out of
+        it between two reads are missing: a warning says so, since the expectation
+        counts of the write are then partial.
         """
         progress = {}
 
@@ -653,6 +656,20 @@ class BaseDataSink(BaseModel, PipelineChild):
             self._streaming_progress = [
                 progress[k] for k in sorted(progress, key=lambda k: (k is None, k))
             ]
+            ids = sorted(k for k in progress if k is not None)
+            missing = [
+                f"{a + 1}-{b - 1}" if b - a > 2 else str(a + 1)
+                for a, b in zip(ids, ids[1:])
+                if b - a > 1
+            ]
+            if missing:
+                warnings.warn(
+                    f"Sink '{self._id}': the progress of micro-batches "
+                    f"{', '.join(missing)} of the streaming write is missing, so the "
+                    "expectation counts of this write are partial. More micro-batches "
+                    "completed between two reads than Spark keeps "
+                    "(`spark.sql.streaming.numRecentProgressUpdates`): increase it."
+                )
 
     def _validate_format(self):
         return None

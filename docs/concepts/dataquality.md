@@ -148,7 +148,9 @@ micro-batch, with no query or checkpoint of their own:
 - The failing rows of `WARN`, `DROP` and `QUARANTINE` expectations are counted over the
   micro-batches of the run and reported (warning and `node.checks`) after each sink write,
   once per sink, including the micro-batches written before a `FAIL`. A row where the
-  expectation is `NULL` fails, as with a batch DataFrame.
+  expectation is `NULL` fails, as with a batch DataFrame. If more micro-batches complete within
+  a second than Spark keeps the progress of (`spark.sql.streaming.numRecentProgressUpdates`, 100
+  by default), the counts are partial and a warning says so.
 - The counts are computed each time a micro-batch is evaluated. A sink with a `custom_writer`
   that evaluates the micro-batch more than once (e.g. a `count()` before the write, or a write
   to two targets) multiplies them; `FAIL` expectations are not affected.
