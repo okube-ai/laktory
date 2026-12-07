@@ -550,7 +550,7 @@ class DataSinkMergeCDCOptions(BaseModel, PipelineChild):
                 )
                 .start()
             )
-            query.awaitTermination()
+            self.sink._await_streaming_query(query)
 
         else:
             self._execute(source=source)

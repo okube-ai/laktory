@@ -1,4 +1,5 @@
 import importlib
+import itertools
 import warnings
 from pathlib import Path
 from typing import Any
@@ -15,14 +16,15 @@ from laktory._logger import get_logger
 from laktory._settings import settings
 from laktory.enums import STREAMING_BACKENDS
 from laktory.enums import DataFrameBackends
+from laktory.exceptions import DataQualityCheckFailedError
 from laktory.exceptions import DataQualityExpectationsNotSupported
 from laktory.models.basemodel import BaseModel
 from laktory.models.dataframe.dataframetransformer import DataFrameTransformer
+from laktory.models.dataquality.check import DataQualityCheck
 from laktory.models.dataquality.expectation import DataQualityExpectation
 from laktory.models.datasinks import BaseDataSink
 from laktory.models.datasinks import DataSinksUnion
 from laktory.models.datasinks import TableDataSink
-from laktory.models.datasinks.basedatasink import purge_checkpoint
 from laktory.models.datasources import BaseDataSource
 from laktory.models.datasources import DataSourcesUnion
 from laktory.models.datasources import PipelineNodeDataSource
@@ -33,6 +35,24 @@ from laktory.models.pipelinechild import PipelineChild
 from laktory.typing import AnyFrame
 
 logger = get_logger(__name__)
+
+# Observed metrics names of streaming expectations: `{prefix}{node name}:{counter}`
+_METRICS_PREFIX = "laktory_expectations:"
+_metrics_counter = itertools.count()
+
+
+def _observed_metric_values(metric) -> dict:
+    """
+    Observed metric of a streaming query progress as a dict of values: an object
+    of values in classic Spark, `{"values": [...], "schema": {...}}` in Spark
+    Connect.
+    """
+    if hasattr(metric, "asDict"):
+        return metric.asDict()
+    if isinstance(metric, dict) and "values" in metric and "schema" in metric:
+        names = [f["name"] for f in metric["schema"]["fields"]]
+        return dict(zip(names, metric["values"]))
+    return dict(metric)
 
 
 class PipelineNode(BaseModel, PipelineChild):
@@ -129,9 +149,13 @@ class PipelineNode(BaseModel, PipelineChild):
         [],
         description="List of data expectations. Can trigger warnings, drop invalid records or fail a pipeline.",
     )
-    expectations_checkpoint_path_: str | Path = Field(
+    expectations_checkpoint_path: str | Path | None = Field(
         None,
-        description="Path to which the checkpoint file for which expectations on a streaming dataframe should be written.",
+        description=(
+            "Deprecated in 0.14.0 and ignored, removed in 0.15.0: expectations on a "
+            "streaming DataFrame are checked in the sink queries, without a checkpoint of "
+            "their own."
+        ),
         validation_alias=AliasChoices(
             "expectations_checkpoint_path", "expectations_checkpoint_path_"
         ),
@@ -230,10 +254,15 @@ class PipelineNode(BaseModel, PipelineChild):
                 if not e.is_streaming_compatible:
                     raise DataQualityExpectationsNotSupported(e, self)
 
-            if self.expectations and self.expectations_checkpoint_path is None:
-                warnings.warn(
-                    f"Node '{self.name}' requires `expectations_checkpoint_location` specified unless Databricks pipeline is selected as an orchestrator and expectations are compatible with Declarative Pipelines."
-                )
+        if self.expectations_checkpoint_path is not None:
+            warnings.warn(
+                f"Node '{self.name}': `expectations_checkpoint_path` is deprecated since "
+                "0.14.0 and ignored: expectations on a streaming DataFrame are checked in "
+                "the sink queries, without a checkpoint of their own. It will be removed "
+                "in 0.15.0.",
+                FutureWarning,
+                stacklevel=2,
+            )
 
         return self
 
@@ -391,7 +420,7 @@ class PipelineNode(BaseModel, PipelineChild):
 
         return Path(settings.runtime_root) / self.name
 
-    @field_serializer("root_path", "expectations_checkpoint_path", when_used="json")
+    @field_serializer("root_path", when_used="json")
     def serialize_path(self, value: Path) -> str:
         return value.as_posix()
 
@@ -570,17 +599,6 @@ class PipelineNode(BaseModel, PipelineChild):
                 expectations[e.name] = e.expr.expr
         return expectations
 
-    @computed_field(description="expectations_checkpoint_path")
-    @property
-    def expectations_checkpoint_path(self) -> Path | None:
-        if self.expectations_checkpoint_path_:
-            return Path(self.expectations_checkpoint_path_)
-
-        if self.root_path:
-            return Path(self.root_path) / "checkpoints/expectations"
-
-        return None
-
     @property
     def checks(self):
         return [e.check for e in self.expectations]
@@ -655,12 +673,6 @@ class PipelineNode(BaseModel, PipelineChild):
                 s.purge(mode=mode)
                 if mode is not None and s.shared is not None:
                     self._purge_other_writers_checkpoints(s)
-
-        purge_checkpoint(
-            self.expectations_checkpoint_path,
-            self.dataframe_backend,
-            label="expectations checkpoint",
-        )
 
     def _purge_other_writers_checkpoints(self, sink) -> None:
         """
@@ -848,13 +860,158 @@ class PipelineNode(BaseModel, PipelineChild):
                 else:
                     if _is_update_metadata:
                         s.metadata.execute()
-                    s.write(df=_df)
+                    try:
+                        s.write(df=_df)
+                    except Exception as error:
+                        # Micro-batches committed before the failure were written: report them
+                        self._report_streaming_expectations(s)
+                        self._raise_streaming_expectation_error(error)
+                        raise
+                    self._report_streaming_expectations(s)
 
                     # Metadata update required because of schema overwrite
                     if _is_update_metadata and s.metadata.update_required:
                         s.metadata.execute()
 
         return self._output_df
+
+    # ----------------------------------------------------------------------- #
+    # Streaming Expectations                                                  #
+    # ----------------------------------------------------------------------- #
+
+    def _new_expectations_metrics_name(self) -> str:
+        """
+        Name of the observed metrics of the node expectations on a stream, unique
+        for each read of the node: a downstream query may read a node without
+        sinks more than once (e.g. through two branches), and Spark rejects two
+        observations with the same name and different plans.
+        """
+        return f"{_METRICS_PREFIX}{self.name}:{next(_metrics_counter)}"
+
+    @staticmethod
+    def _metrics_node_name(metrics_name: str) -> str | None:
+        """Node name of an observed metrics name, `None` if not Laktory's"""
+        if not metrics_name.startswith(_METRICS_PREFIX):
+            return None
+        return metrics_name[len(_METRICS_PREFIX) :].rsplit(":", 1)[0]
+
+    @staticmethod
+    def _expectation_column(i: int) -> str:
+        return f"__laktory_expectation_{i}"
+
+    def _expectation_fail_msg(self, e: DataQualityExpectation) -> str:
+        return (
+            f"Expectation '{e.name}' failed on node '{self.name}' | expr: {e.expr.expr}"
+        )
+
+    def _with_streaming_expectations(self, df):
+        """
+        Add the expectations to a streaming DataFrame plan, so they are checked in
+        the queries writing it (the sinks of the node, or of a downstream node for
+        a node without sinks), without a query or checkpoint of their own:
+
+        - the number of rows and of failing rows of each expectation are observed
+          metrics (`observe`), read from the progress of the sink queries;
+        - a failing row of a `FAIL` expectation raises an error
+          (`raise_error`) in a filter, which aborts the micro-batch before it is
+          committed. A filter can't be pruned, unlike an unused column.
+
+        Streaming expectations are `ROW` expectations with no tolerance (see
+        `validate_expectations`), so each is a condition on a single row. A row
+        where the condition is `NULL` fails, as in the batch check.
+        """
+        import pyspark.sql.functions as F
+
+        cols = [self._expectation_column(i) for i in range(len(self.expectations))]
+        df = df.with_columns(
+            *[
+                nw.when(e.fail_filter.fill_null(True))
+                .then(nw.lit(1))
+                .otherwise(nw.lit(0))
+                .alias(c)
+                for e, c in zip(self.expectations, cols)
+            ]
+        )
+        df = df.to_native()
+        df = df.observe(
+            self._new_expectations_metrics_name(),
+            F.count(F.lit(1)).alias("rows"),
+            *[F.sum(c).alias(c) for c in cols],
+        )
+        for e, c in zip(self.expectations, cols):
+            if e.action == "FAIL":
+                df = df.filter(
+                    F.when(
+                        F.col(c) == 1,
+                        F.raise_error(F.lit(self._expectation_fail_msg(e))),
+                    ).otherwise(F.lit(True))
+                )
+        df = df.drop(*cols)
+        return nw.from_native(df)
+
+    def _report_streaming_expectations(self, sink: BaseDataSink) -> None:
+        """
+        Set the checks of the expectations observed in the last streaming write
+        of `sink` (summed over its micro-batches), and warn for the failing ones.
+        The metrics of an upstream node without sinks come with the query of the
+        downstream node that reads it. When the query reads the node more than
+        once (e.g. through two branches), each read sees the same rows: the
+        largest counts of the micro-batch are kept, not their sum.
+        """
+        progress = sink.streaming_progress
+        if not progress:
+            return
+
+        metrics = {}  # node name -> summed counts
+        for p in progress:
+            batch = {}  # node name -> counts of this micro-batch
+            for name, m in (p.get("observedMetrics") or {}).items():
+                node_name = self._metrics_node_name(name)
+                if node_name is None:
+                    continue
+                acc = batch.setdefault(node_name, {})
+                for k, v in _observed_metric_values(m).items():
+                    acc[k] = max(acc.get(k, 0), v or 0)
+            for node_name, counts in batch.items():
+                acc = metrics.setdefault(node_name, {})
+                for k, v in counts.items():
+                    acc[k] = acc.get(k, 0) + v
+
+        pl = self.parent_pipeline
+        nodes = pl.nodes if pl is not None else [self]
+        for node in nodes:
+            m = metrics.get(node.name)
+            if m is None:
+                continue
+            rows_count = m.get("rows", 0)
+            for i, e in enumerate(node.expectations):
+                fails_count = m.get(node._expectation_column(i), 0)
+                status = "FAIL" if fails_count > (e.tolerance.abs or 0) else "PASS"
+                e._check = DataQualityCheck(
+                    fails_count=fails_count, rows_count=rows_count, status=status
+                )
+                logger.info(
+                    f"Checking expectation '{e.name}' of node '{node.name}' in sink "
+                    f"'{sink._id}' | status : {status} - failed rows : {fails_count} / "
+                    f"{rows_count}"
+                )
+                # A FAIL expectation raises in the query, before the micro-batch is committed
+                if e.action != "FAIL":
+                    e.raise_or_warn(node)
+
+    def _raise_streaming_expectation_error(self, error: Exception) -> None:
+        """
+        Raise `DataQualityCheckFailedError` from a streaming query error raised by
+        a `FAIL` expectation of this node, or of an upstream node without sinks.
+        """
+        msg = str(error)
+        pl = self.parent_pipeline
+        nodes = pl.nodes if pl is not None else [self]
+        for node in nodes:
+            for e in node.expectations:
+                if e.action == "FAIL" and node._expectation_fail_msg(e) in msg:
+                    e._check = DataQualityCheck(status="FAIL")
+                    raise DataQualityCheckFailedError(e, node) from error
 
     def check_expectations(self):
         """
@@ -866,6 +1023,12 @@ class PipelineNode(BaseModel, PipelineChild):
 
         * Raising error on Failure when expectation is supported by LDP
         * Dropping rows when expectation is supported by LDP
+
+        On a streaming DataFrame, the checks are not run here but added to the
+        stage DataFrame plan, so they run in the sink queries, micro-batch by
+        micro-batch: a `FAIL` expectation aborts the micro-batch before it is
+        committed and the counts of failing rows are observed metrics, reported
+        after each sink write (see `_with_streaming_expectations`).
         """
 
         # Data Quality Checks
@@ -899,12 +1062,6 @@ class PipelineNode(BaseModel, PipelineChild):
                         node=node,
                     )
 
-        def _stream_check(batch_df, batch_id, node):
-            _batch_check(
-                batch_df,
-                node,
-            )
-
         logger.info("Checking Data Quality Expectations")
 
         if not is_streaming:
@@ -934,27 +1091,8 @@ class PipelineNode(BaseModel, PipelineChild):
                     f"DataFrame backend {backend} is not supported for streaming operations"
                 )
 
-            if self.expectations_checkpoint_path is None:
-                raise ValueError(
-                    f"Expectations Checkpoint not specified for node '{self.name}'"
-                )
-
-            # TODO: Refactor for backend other than spark
             if not skip:
-                query = (
-                    self._stage_df.to_native()
-                    .writeStream.foreachBatch(
-                        lambda batch_df, batch_id: _stream_check(
-                            nw.from_native(batch_df), batch_id, self
-                        )
-                    )
-                    .trigger(availableNow=True)
-                    .options(
-                        checkpointLocation=self.expectations_checkpoint_path,
-                    )
-                    .start()
-                )
-                query.awaitTermination()
+                self._stage_df = self._with_streaming_expectations(self._stage_df)
 
         # Build Filters
         for e in self.expectations:

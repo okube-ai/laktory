@@ -215,7 +215,7 @@ class TableDataSink(BaseDataSink):
                 writer = getattr(writer, m.name)(*m.args, **m.kwargs)
 
             query = writer.toTable(self.full_name)
-            query.awaitTermination()
+            self._await_streaming_query(query)
 
         else:
             logger.info(

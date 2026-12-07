@@ -239,7 +239,8 @@ contract. Escape hatch: `resource_options.name`.
 
 ## A13 — `runtime_root`: guided error without DBFS, single default
 
-`runtime_root` is the root of Spark structured-streaming checkpoints (sinks, node expectations).
+`runtime_root` is the root of Spark structured-streaming checkpoints (sinks; node expectations
+before 0.14).
 DBFS is still supported on serverless but **not on new workspaces**, and the configuration can't
 tell a legacy workspace from a new one: no build-time failure.
 
@@ -447,4 +448,20 @@ resolved names all differ.
 Why not fixed now: same class as A19 (state computed at validation from placeholders); the
 redesign removes it. Fix until then: skip targets that contain placeholders, or run the check on
 the injected stack (`build()` / `to_terraform()`).
+
+## A24 — Streaming expectation counts with sinks evaluating the micro-batch more than once
+
+Found 2026-12-07 by the review of #727. Streaming expectation counts are `observe()` metrics,
+accumulated each time the micro-batch plan is computed. A `custom_writer` running more than one
+action on the batch (e.g. a `count()` then a write) multiplies them (2 / 6 instead of 1 / 3);
+`FAIL` is not affected. Plain sinks and the OSS Delta `MERGE` sink give exact counts; Databricks
+`MERGE` may scan the source twice (not checked).
+
+Why not fixed now: the fix, `persist()` / `unpersist()` of the batch in the Laktory
+`foreachBatch` wrappers, costs a micro-batch in memory, and caching is likely not supported on
+serverless (to verify). Documented on `custom_writer` and in `dataquality.md`.
+
+Suggested next step: check the counts of a `MERGE` sink in a live e2e on serverless. If doubled,
+divide by the number of evaluations or count in the writer wrapper instead (e.g. aggregate the
+batch flags once in `foreachBatch`).
 

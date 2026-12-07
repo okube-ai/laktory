@@ -4,6 +4,7 @@ import random
 import shutil
 import time
 import uuid
+import warnings
 from pathlib import Path
 from typing import Any
 from typing import Literal
@@ -77,6 +78,16 @@ def retry_on_concurrent_commit(
                 f"(attempt {attempt + 1}/{attempts})"
             )
             time.sleep(delay)
+
+
+def _progress_to_dict(progress) -> dict:
+    """Streaming query progress as a dict: classic Spark returns dicts or
+    `StreamingQueryProgress` objects depending on the version, Spark Connect objects."""
+    if isinstance(progress, dict):
+        return progress
+    import json
+
+    return json.loads(progress.json)
 
 
 def purge_checkpoint(path, dataframe_backend, label: str = "checkpoint") -> None:
@@ -277,9 +288,13 @@ class BaseDataSink(BaseModel, PipelineChild):
             "(foreachBatch, trigger, checkpoint, start/await). "
             "Can be set as a plain string (func_name only) or a full CustomWriter object "
             "with func_name, func_args, and func_kwargs. "
-            "Mutually exclusive with `mode` and `merge_cdc_options`."
+            "Mutually exclusive with `mode` and `merge_cdc_options`. "
+            "On a stream, the counts of failing rows of the node expectations are "
+            "computed each time the writer evaluates the micro-batch: evaluate it once "
+            "to keep them exact."
         ),
     )
+    _streaming_progress: list[dict] | None = None
 
     @field_validator("custom_writer", mode="before")
     @classmethod
@@ -608,6 +623,54 @@ class BaseDataSink(BaseModel, PipelineChild):
     # Write                                                                            #
     # -------------------------------------------------------------------------------- #
 
+    @property
+    def streaming_progress(self) -> list[dict] | None:
+        """
+        Progress of each micro-batch of the last streaming write, ordered by batch id
+        (Spark `StreamingQueryProgress` as a dict). `None` if the last write was not
+        streaming. Holds the observed metrics of the node expectations.
+        """
+        return self._streaming_progress
+
+    def _await_streaming_query(self, query, poll_seconds: float = 1) -> None:
+        """
+        Wait for a streaming query to terminate and keep the progress of each of its
+        micro-batches: `query.recentProgress` only retains the last ones
+        (`spark.sql.streaming.numRecentProgressUpdates`, 100 by default), so it is read
+        while the query runs, every `poll_seconds`. Micro-batches that dropped out of
+        it between two reads are missing: a warning says so, since the expectation
+        counts of the write are then partial.
+        """
+        progress = {}
+
+        def _collect():
+            for p in query.recentProgress:
+                p = _progress_to_dict(p)
+                progress[p.get("batchId")] = p
+
+        try:
+            while not query.awaitTermination(poll_seconds):
+                _collect()
+        finally:
+            _collect()
+            self._streaming_progress = [
+                progress[k] for k in sorted(progress, key=lambda k: (k is None, k))
+            ]
+            ids = sorted(k for k in progress if k is not None)
+            missing = [
+                f"{a + 1}-{b - 1}" if b - a > 2 else str(a + 1)
+                for a, b in zip(ids, ids[1:])
+                if b - a > 1
+            ]
+            if missing:
+                warnings.warn(
+                    f"Sink '{self._id}': the progress of micro-batches "
+                    f"{', '.join(missing)} of the streaming write is missing, so the "
+                    "expectation counts of this write are partial. More micro-batches "
+                    "completed between two reads than Spark keeps "
+                    "(`spark.sql.streaming.numRecentProgressUpdates`): increase it."
+                )
+
     def _validate_format(self):
         return None
 
@@ -637,6 +700,7 @@ class BaseDataSink(BaseModel, PipelineChild):
         """
 
         logger.info("Write initiated.")
+        self._streaming_progress = None
 
         if getattr(self, "table_type", None) == "VIEW":
             if view_definition is None:
@@ -698,7 +762,7 @@ class BaseDataSink(BaseModel, PipelineChild):
                     .options(checkpointLocation=self.checkpoint_path)
                     .start()
                 )
-                query.awaitTermination()
+                self._await_streaming_query(query)
 
             else:
                 self.custom_writer.execute(df)
