@@ -287,7 +287,10 @@ class BaseDataSink(BaseModel, PipelineChild):
             "(foreachBatch, trigger, checkpoint, start/await). "
             "Can be set as a plain string (func_name only) or a full CustomWriter object "
             "with func_name, func_args, and func_kwargs. "
-            "Mutually exclusive with `mode` and `merge_cdc_options`."
+            "Mutually exclusive with `mode` and `merge_cdc_options`. "
+            "On a stream, the counts of failing rows of the node expectations are "
+            "computed each time the writer evaluates the micro-batch: evaluate it once "
+            "to keep them exact."
         ),
     )
     _streaming_progress: list[dict] | None = None

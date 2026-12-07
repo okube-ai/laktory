@@ -147,7 +147,11 @@ micro-batch, with no query or checkpoint of their own:
   successful run.
 - The failing rows of `WARN`, `DROP` and `QUARANTINE` expectations are counted over the
   micro-batches of the run and reported (warning and `node.checks`) after each sink write,
-  once per sink, including the micro-batches written before a `FAIL`.
+  once per sink, including the micro-batches written before a `FAIL`. A row where the
+  expectation is `NULL` fails, as with a batch DataFrame.
+- The counts are computed each time a micro-batch is evaluated. A sink with a `custom_writer`
+  that evaluates the micro-batch more than once (e.g. a `count()` before the write, or a write
+  to two targets) multiplies them; `FAIL` expectations are not affected.
 - Expectations are checked when data is written: for a node without sinks, in the queries of
   the downstream nodes that read it. A streaming node that isn't written (e.g. executed with
   `write_sinks=False`) is not checked.

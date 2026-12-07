@@ -232,7 +232,7 @@ A parameter without a `default` must be set for each run, and a run with an unde
 Things to know:
 
 - Parameters are only valid in the pipeline `nodes` (sources, sinks, transformers) and its `root_path`. Node names and values used at deployment (orchestrator, resources, grants, etc.) can't depend on them.
-- Sink checkpoints are derived from the resolved sink, so each client gets its own checkpoint. Expectations checkpoints are stored in the node `root_path`: use `${params.X}` in the pipeline `root_path` for streaming expectations.
+- Sink checkpoints are derived from the resolved sink, so each client gets its own checkpoint.
 - To run several clients in parallel with a Lakeflow Job, set `max_concurrent_runs` on the orchestrator.
 - Declarative pipelines (`LAKEFLOW_DECLARATIVE_PIPELINE`, `SPARK_DECLARATIVE_PIPELINE`) don't support parameters: their tables are defined at deployment. Use Variables and deploy one pipeline per value instead.
 - Parameters are not available inside Expressions (`${{ }}`), which are evaluated at deployment.

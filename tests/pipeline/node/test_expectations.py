@@ -287,7 +287,7 @@ def test_streaming_two_sinks(tmp_path):
     assert len([r for r in record if "id_b" in str(r.message)]) == 2
     for s in node.sinks:
         metrics = s.streaming_progress[0]["observedMetrics"]
-        assert "laktory_expectations_node0" in metrics
+        assert [k.rsplit(":", 1)[0] for k in metrics] == ["laktory_expectations:node0"]
     assert node.checks[0].fails_count == 1
     assert _read(tmp_path / "a") == _read(tmp_path / "b") == [0, 1, 2]
 
@@ -381,6 +381,86 @@ def test_streaming_upstream_node_without_sinks(tmp_path):
     assert down.checks[0].fails_count == 1
     assert down.checks[0].rows_count == 2  # x1 == 1 dropped upstream
     assert _read(tmp_path / "down") == [1, 2]
+
+
+@pytest.mark.parametrize("action", ["FAIL", "WARN"])
+def test_streaming_null(action, tmp_path, spark):
+    """A row where the expectation is NULL fails, as in the batch check."""
+    spark.createDataFrame(
+        [(0, 1.0), (1, None), (2, 3.0)], "_idx INT, x1 DOUBLE"
+    ).write.format("DELTA").save(str(tmp_path / "source"))
+
+    node = _streaming_node(
+        tmp_path,
+        [models.DataQualityExpectation(name="x1_pos", expr="x1 > 0", action=action)],
+    )
+    if action == "FAIL":
+        with pytest.raises(DataQualityCheckFailedError):
+            node.execute()
+        assert (
+            not (tmp_path / "a" / "_delta_log").exists() or _read(tmp_path / "a") == []
+        )
+    else:
+        with pytest.warns(UserWarning, match="x1_pos"):
+            node.execute()
+        assert node.checks[0].fails_count == 1
+        assert node.checks[0].rows_count == 3
+
+
+def test_streaming_upstream_node_read_twice(tmp_path):
+    """A downstream query reading a node without sinks through two branches: each
+    read has its own observed metrics (Spark rejects duplicated names), and the
+    counts of the node are not doubled."""
+    ss = StreamingSource(backend="PYSPARK")
+    ss.write_to_delta(str(tmp_path / "source"))
+
+    pl = models.Pipeline(
+        name="pl",
+        root_path=str(tmp_path / "root"),
+        nodes=[
+            {
+                "name": "up",
+                "source": {
+                    "path": str(tmp_path / "source"),
+                    "format": "DELTA",
+                    "as_stream": True,
+                },
+                "expectations": [
+                    {"name": "id_b", "expr": "id != 'b'", "action": "WARN"}
+                ],
+            },
+            {"name": "b", "source": {"node_name": "up", "as_stream": True}},
+            {"name": "c", "source": {"node_name": "up", "as_stream": True}},
+            {
+                "name": "down",
+                "sources": [
+                    {"node_name": "b", "as_stream": True, "name": "b"},
+                    {"node_name": "c", "as_stream": True, "name": "c"},
+                ],
+                "transformer": {
+                    "nodes": [
+                        {
+                            "expr": "SELECT * FROM {sources.b} UNION ALL SELECT * FROM {sources.c}"
+                        }
+                    ]
+                },
+                "sinks": [
+                    {
+                        "path": str(tmp_path / "down"),
+                        "format": "DELTA",
+                        "mode": "APPEND",
+                    }
+                ],
+            },
+        ],
+    )
+    with pytest.warns(UserWarning, match="'id_b' for node 'up'"):
+        pl.execute()
+
+    up = pl.nodes_dict["up"]
+    assert up.checks[0].fails_count == 1
+    assert up.checks[0].rows_count == 3
+    assert _read(tmp_path / "down") == [0, 0, 1, 1, 2, 2]
 
 
 def test_expectations_checkpoint_path_deprecated():

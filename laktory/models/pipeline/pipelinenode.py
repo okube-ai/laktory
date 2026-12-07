@@ -1,4 +1,5 @@
 import importlib
+import itertools
 import warnings
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,10 @@ from laktory.models.pipelinechild import PipelineChild
 from laktory.typing import AnyFrame
 
 logger = get_logger(__name__)
+
+# Observed metrics names of streaming expectations: `{prefix}{node name}:{counter}`
+_METRICS_PREFIX = "laktory_expectations:"
+_metrics_counter = itertools.count()
 
 
 def _observed_metric_values(metric) -> dict:
@@ -874,10 +879,21 @@ class PipelineNode(BaseModel, PipelineChild):
     # Streaming Expectations                                                  #
     # ----------------------------------------------------------------------- #
 
-    @property
-    def _expectations_metrics_name(self) -> str:
-        """Name of the observed metrics of the node expectations on a stream"""
-        return f"laktory_expectations_{self.name}"
+    def _new_expectations_metrics_name(self) -> str:
+        """
+        Name of the observed metrics of the node expectations on a stream, unique
+        for each read of the node: a downstream query may read a node without
+        sinks more than once (e.g. through two branches), and Spark rejects two
+        observations with the same name and different plans.
+        """
+        return f"{_METRICS_PREFIX}{self.name}:{next(_metrics_counter)}"
+
+    @staticmethod
+    def _metrics_node_name(metrics_name: str) -> str | None:
+        """Node name of an observed metrics name, `None` if not Laktory's"""
+        if not metrics_name.startswith(_METRICS_PREFIX):
+            return None
+        return metrics_name[len(_METRICS_PREFIX) :].rsplit(":", 1)[0]
 
     @staticmethod
     def _expectation_column(i: int) -> str:
@@ -901,20 +917,24 @@ class PipelineNode(BaseModel, PipelineChild):
           committed. A filter can't be pruned, unlike an unused column.
 
         Streaming expectations are `ROW` expectations with no tolerance (see
-        `validate_expectations`), so each is a condition on a single row.
+        `validate_expectations`), so each is a condition on a single row. A row
+        where the condition is `NULL` fails, as in the batch check.
         """
         import pyspark.sql.functions as F
 
         cols = [self._expectation_column(i) for i in range(len(self.expectations))]
         df = df.with_columns(
             *[
-                nw.when(e.fail_filter).then(nw.lit(1)).otherwise(nw.lit(0)).alias(c)
+                nw.when(e.fail_filter.fill_null(True))
+                .then(nw.lit(1))
+                .otherwise(nw.lit(0))
+                .alias(c)
                 for e, c in zip(self.expectations, cols)
             ]
         )
         df = df.to_native()
         df = df.observe(
-            self._expectations_metrics_name,
+            self._new_expectations_metrics_name(),
             F.count(F.lit(1)).alias("rows"),
             *[F.sum(c).alias(c) for c in cols],
         )
@@ -934,23 +954,33 @@ class PipelineNode(BaseModel, PipelineChild):
         Set the checks of the expectations observed in the last streaming write
         of `sink` (summed over its micro-batches), and warn for the failing ones.
         The metrics of an upstream node without sinks come with the query of the
-        downstream node that reads it.
+        downstream node that reads it. When the query reads the node more than
+        once (e.g. through two branches), each read sees the same rows: the
+        largest counts of the micro-batch are kept, not their sum.
         """
         progress = sink.streaming_progress
         if not progress:
             return
 
-        metrics = {}
+        metrics = {}  # node name -> summed counts
         for p in progress:
+            batch = {}  # node name -> counts of this micro-batch
             for name, m in (p.get("observedMetrics") or {}).items():
-                acc = metrics.setdefault(name, {})
+                node_name = self._metrics_node_name(name)
+                if node_name is None:
+                    continue
+                acc = batch.setdefault(node_name, {})
                 for k, v in _observed_metric_values(m).items():
-                    acc[k] = acc.get(k, 0) + (v or 0)
+                    acc[k] = max(acc.get(k, 0), v or 0)
+            for node_name, counts in batch.items():
+                acc = metrics.setdefault(node_name, {})
+                for k, v in counts.items():
+                    acc[k] = acc.get(k, 0) + v
 
         pl = self.parent_pipeline
         nodes = pl.nodes if pl is not None else [self]
         for node in nodes:
-            m = metrics.get(node._expectations_metrics_name)
+            m = metrics.get(node.name)
             if m is None:
                 continue
             rows_count = m.get("rows", 0)
