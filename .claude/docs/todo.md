@@ -262,6 +262,25 @@ tell a legacy workspace from a new one: no build-time failure.
    the same pipeline name share streaming checkpoints. Scoping like A4
    (`/.laktory/{stack}/{env}/pipelines/{pipeline}/`) fixes it, but moving checkpoints restarts
    every stream (unlike A4's deployed files): if done, a single checkpoint move for everyone.
+   **Decided 2026-12-06: no move.** Sink checkpoints were already keyed on their target
+   (`sink-{hash of the table / path}`), so dev and prd only shared one when writing the same
+   table (broken anyway). The only real collision was the expectations checkpoint
+   (`checkpoints/expectations`, no hash): environments, stacks or developers running a pipeline
+   of the same name shared it, and with `availableNow` each skipped the batches another had
+   already checked (expectations silently not checked). Keying it on the node sinks was tried
+   (#725, closed): fragile (nodes without sinks keyed on upstream nodes, any sink change resets
+   it). Instead, 0.14 removes it: streaming WARN / FAIL expectations (ROW, zero tolerance only)
+   are checked inside the sink queries (`observe()` metrics, `raise_error` filter), with no
+   separate query or checkpoint. Serverless spike passed 2026-12-06 (`scratch/e2e/spk/`); plan
+   in `plan_streaming_expectations.md`.
+   Moving the whole root (`/.laktory/{stack}/{env}/pipelines/...`) is not worth restarting every
+   streaming sink (duplicates in append mode), and is breaking after 1.0. Instead:
+   - scoping stays opt-in: `environments.<env>.settings.runtime_root` (documented in
+     `laktorysettings.md`; to show in the A14 quickstarts);
+   - rule for new runtime state under the pipeline root (metrics, logs, snapshots, ...): key it on
+     its target, or put it under a stack/env-scoped sub-root from the start. Existing checkpoint
+     paths don't move;
+   - reconsider (before 1.0 only) if that rule turns out not to be enough.
 
 ## A14 — Quickstarts on a Unity Catalog Volume
 
@@ -336,7 +355,7 @@ ideally with the location prefixed by the model path in the stack (e.g.
 
 Decided 2026-11-14, after the A7 PR (#721): about 20 bugs in 2026-08 to 2026-11 came from
 validating the models before resolving variables and then mutating them (`get_env()` overrides,
-`inject_vars()`). Proposal for 1.0: merge environment overrides and resolve variables on the raw
+`inject_vars()`). Proposal: merge environment overrides and resolve variables on the raw
 data, then validate once. Removes the placeholder-tolerant code, the post-injection rebuilds, the
 environment copy machinery and the injection cache, and addresses A17 and A18.
 
@@ -346,6 +365,10 @@ plus parent links and shared-stack leaks) passes on `main` and fails 18/35 on `m
 Phase 1 (2026-12-04): 169 cases (4 stack files, 16 inline stacks, CLI `--var`, model dumps and
 `to_terraform()` output + build files); 160 pass, 3 bugs of today's path found (A20, A21), kept
 as `xfail`. A21 fixed on the same branch; A20 stays `xfail` (unity-catalog quickstart).
+
+**Release (decided 2026-12-06): 0.15.** Not in 0.14, which ships today's injection with the
+#721 / #723 / #724 fixes (comparison test and live e2e pass, 2026-12-05). Phases 2-3 land in 0.15
+as its breaking change; the no-new-breaking rehearsal moves to 0.16, then 1.0 (`plan_v1.md`, W2b).
 
 ## A20 — `core_resources` mutates the models it reads
 
