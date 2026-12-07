@@ -132,11 +132,22 @@ Specific configurations might limit the ability of check data quality expectatio
 - `WARN` and `FAIL` actions on streaming tables are supported only for SQL
   expressions. Static tables support both SQL and DataFrame expressions.
 
-#### Spark Connect
+#### Streaming DataFrames
 
-Pipeline executed using Spark Connect (from an IDE) and having expectations set on a 
-streaming DataFrame must:
+Outside of a Declarative Pipeline (which checks expectations itself), expectations on a
+streaming DataFrame are checked in the queries writing the node sinks, micro-batch by
+micro-batch, with no query or checkpoint of their own:
 
-- Use Spark >= 3.5
-- Have the same python version locally as on the remote cluster
-- Have Laktory installed on the remote cluster
+- A failing row of a `FAIL` expectation fails the micro-batch before it is written. Earlier
+  micro-batches of the same run are already written, and the next run resumes at the failed
+  micro-batch.
+- The sinks of a node are written one after the other, so a `FAIL` in the first sink stops the
+  node before the next sinks (e.g. the quarantine sink) are written: until the failing data is
+  fixed, they lag behind the first sink. Each catches up from its own checkpoint on the next
+  successful run.
+- The failing rows of `WARN`, `DROP` and `QUARANTINE` expectations are counted over the
+  micro-batches of the run and reported (warning and `node.checks`) after each sink write,
+  once per sink, including the micro-batches written before a `FAIL`.
+- Expectations are checked when data is written: for a node without sinks, in the queries of
+  the downstream nodes that read it. A streaming node that isn't written (e.g. executed with
+  `write_sinks=False`) is not checked.

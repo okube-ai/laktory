@@ -115,7 +115,9 @@ def test_node_name_variable_in_expression():
                 "name": "${vars.n}",
                 "comment": "Node ${{ pipeline_node.name }}",
                 "execution_task_name": "${{ 'bronze' if pipeline_node.name == 'brz' else 'other' }}",
-                "expectations_checkpoint_path": "/chk/${{ pipeline_node.name.upper() }}",
+                "expectations": [
+                    {"name": "chk_${{ pipeline_node.name.upper() }}", "expr": "x > 0"}
+                ],
                 "sinks": [
                     {
                         "catalog_name": "c",
@@ -130,7 +132,7 @@ def test_node_name_variable_in_expression():
     assert node.name == "brz"
     assert node.comment == "Node brz"
     assert node.execution_task_name == "bronze"
-    assert node.expectations_checkpoint_path.as_posix() == "/chk/BRZ"
+    assert node.expectations[0].name == "chk_BRZ"
     assert node.sinks[0].table_name == "t_brz"
 
 

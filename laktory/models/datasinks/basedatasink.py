@@ -79,6 +79,16 @@ def retry_on_concurrent_commit(
             time.sleep(delay)
 
 
+def _progress_to_dict(progress) -> dict:
+    """Streaming query progress as a dict: classic Spark returns dicts or
+    `StreamingQueryProgress` objects depending on the version, Spark Connect objects."""
+    if isinstance(progress, dict):
+        return progress
+    import json
+
+    return json.loads(progress.json)
+
+
 def purge_checkpoint(path, dataframe_backend, label: str = "checkpoint") -> None:
     """
     Delete a streaming checkpoint from the local file system, DBFS or Unity Catalog
@@ -280,6 +290,7 @@ class BaseDataSink(BaseModel, PipelineChild):
             "Mutually exclusive with `mode` and `merge_cdc_options`."
         ),
     )
+    _streaming_progress: list[dict] | None = None
 
     @field_validator("custom_writer", mode="before")
     @classmethod
@@ -608,6 +619,38 @@ class BaseDataSink(BaseModel, PipelineChild):
     # Write                                                                            #
     # -------------------------------------------------------------------------------- #
 
+    @property
+    def streaming_progress(self) -> list[dict] | None:
+        """
+        Progress of each micro-batch of the last streaming write, ordered by batch id
+        (Spark `StreamingQueryProgress` as a dict). `None` if the last write was not
+        streaming. Holds the observed metrics of the node expectations.
+        """
+        return self._streaming_progress
+
+    def _await_streaming_query(self, query, poll_seconds: float = 10) -> None:
+        """
+        Wait for a streaming query to terminate and keep the progress of each of its
+        micro-batches: `query.recentProgress` only retains the last ones
+        (`spark.sql.streaming.numRecentProgressUpdates`, 100 by default), so it is read
+        while the query runs.
+        """
+        progress = {}
+
+        def _collect():
+            for p in query.recentProgress:
+                p = _progress_to_dict(p)
+                progress[p.get("batchId")] = p
+
+        try:
+            while not query.awaitTermination(poll_seconds):
+                _collect()
+        finally:
+            _collect()
+            self._streaming_progress = [
+                progress[k] for k in sorted(progress, key=lambda k: (k is None, k))
+            ]
+
     def _validate_format(self):
         return None
 
@@ -637,6 +680,7 @@ class BaseDataSink(BaseModel, PipelineChild):
         """
 
         logger.info("Write initiated.")
+        self._streaming_progress = None
 
         if getattr(self, "table_type", None) == "VIEW":
             if view_definition is None:
@@ -698,7 +742,7 @@ class BaseDataSink(BaseModel, PipelineChild):
                     .options(checkpointLocation=self.checkpoint_path)
                     .start()
                 )
-                query.awaitTermination()
+                self._await_streaming_query(query)
 
             else:
                 self.custom_writer.execute(df)

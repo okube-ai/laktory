@@ -70,7 +70,7 @@ environments:
 
 ## Runtime Root
 
-`settings.runtime_root` is the root Laktory writes pipeline *runtime* artifacts to - today, that's exclusively Spark structured-streaming checkpoints (sink checkpoints and pipeline node expectations checkpoints). Unless set explicitly, it defaults to:
+`settings.runtime_root` is the root Laktory writes pipeline *runtime* artifacts to - today, that's exclusively Spark structured-streaming checkpoints of the pipeline sinks. Unless set explicitly, it defaults to:
 
 - `/.laktory/` for pipelines with a `LAKEFLOW_JOB` or `LAKEFLOW_DECLARATIVE_PIPELINE` orchestrator: an absolute path resolved on DBFS on Databricks compute
 - `./.laktory/` otherwise (local execution, including the `SPARK_DECLARATIVE_PIPELINE` orchestrator), relative to the current working directory

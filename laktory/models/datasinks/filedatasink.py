@@ -230,7 +230,7 @@ class FileDataSink(BaseDataSink):
                 writer = getattr(writer, m.name)(*m.args, **m.kwargs)
 
             query = writer.start(self.path)
-            query.awaitTermination()
+            self._await_streaming_query(query)
 
         else:
             logger.info(

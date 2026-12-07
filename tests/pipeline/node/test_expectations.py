@@ -153,7 +153,6 @@ def test_aggregate_on_stream_raises():
             expectations=[
                 {"name": "row count ok", "expr": "count(*) > 20", "type": "AGGREGATE"},
             ],
-            expectations_checkpoint_path="some_path",
         )
 
 
@@ -170,7 +169,6 @@ def test_tolerance_on_stream_raises():
                     "tolerance": {"abs": 20},
                 },
             ],
-            expectations_checkpoint_path="some_path",
         )
 
 
@@ -216,16 +214,40 @@ def test_checks_populated():
     assert checks[0].rows_count == 3
 
 
-def test_streaming_multi(tmp_path):
-    ss = StreamingSource(backend="PYSPARK")
-    source_path = str(tmp_path / "source")
-    checkpoint_path = tmp_path / "node" / "_checkpoint"
+def _streaming_node(tmp_path, expectations, sinks=("a",), name="node0"):
+    return models.PipelineNode(
+        name=name,
+        sources=[
+            {"path": str(tmp_path / "source"), "format": "DELTA", "as_stream": True}
+        ],
+        expectations=expectations,
+        sinks=[
+            {"path": str(tmp_path / s), "format": "DELTA", "mode": "APPEND"}
+            for s in sinks
+        ],
+    )
 
-    node = models.PipelineNode(
-        name="node0",
-        sources=[{"path": source_path, "format": "DELTA", "as_stream": True}],
-        expectations_checkpoint_path_=checkpoint_path,
-        expectations=[
+
+def _read(path):
+    return sorted(
+        models.FileDataSource(path=str(path), format="DELTA")
+        .read()
+        .collect()
+        .to_pandas()["_idx"]
+        .tolist()
+    )
+
+
+def test_streaming_multi(tmp_path):
+    """Streaming expectations are checked in the sink queries: counts summed over
+    the micro-batches of the run, no checkpoint of their own."""
+    ss = StreamingSource(backend="PYSPARK")
+    for _ in range(3):
+        ss.write_to_delta(str(tmp_path / "source"))
+
+    node = _streaming_node(
+        tmp_path,
+        [
             models.DataQualityExpectation(name="id_b", expr="id != 'b'", action="WARN"),
             models.DataQualityExpectation(
                 name="batch2", expr="_batch_id != 2", action="QUARANTINE"
@@ -233,17 +255,144 @@ def test_streaming_multi(tmp_path):
             models.DataQualityExpectation(name="drop3", expr="x1 != 3", action="DROP"),
         ],
     )
+    node.sources[0].reader_kwargs = {"maxFilesPerTrigger": 1}
 
-    ss.write_to_delta(source_path)
-    node.execute()
+    with pytest.warns(UserWarning, match="Expectation 'id_b' for node 'node0' FAILED"):
+        node.execute()
 
-    assert node.checks[0].status == "FAIL"
-    assert node.checks[0].rows_count == 3
+    progress = node.sinks[0].streaming_progress
+    assert len(progress) == 3  # one micro-batch per source commit
+    assert [c.model_dump(exclude={"variables"}) for c in node.checks] == [
+        {"fails_count": 3, "rows_count": 9, "status": "FAIL"},
+        {"fails_count": 3, "rows_count": 9, "status": "FAIL"},
+        {"fails_count": 3, "rows_count": 9, "status": "FAIL"},
+    ]
+    # DROP and QUARANTINE rows are not written: batch 2 and x1 == 3 removed
+    assert _read(tmp_path / "a") == [0, 1, 3, 4]
+
+
+def test_streaming_two_sinks(tmp_path):
+    """Each sink query reports the expectations of its own write."""
+    ss = StreamingSource(backend="PYSPARK")
+    ss.write_to_delta(str(tmp_path / "source"))
+
+    node = _streaming_node(
+        tmp_path,
+        [models.DataQualityExpectation(name="id_b", expr="id != 'b'", action="WARN")],
+        sinks=("a", "b"),
+    )
+    with pytest.warns(UserWarning) as record:
+        node.execute()
+
+    assert len([r for r in record if "id_b" in str(r.message)]) == 2
+    for s in node.sinks:
+        metrics = s.streaming_progress[0]["observedMetrics"]
+        assert "laktory_expectations_node0" in metrics
     assert node.checks[0].fails_count == 1
-    assert node.checks[1].status == "PASS"
-    assert node.checks[2].status == "FAIL"
-    assert node.checks[2].rows_count == 3
-    assert node.checks[2].fails_count == 1
+    assert _read(tmp_path / "a") == _read(tmp_path / "b") == [0, 1, 2]
+
+
+def test_streaming_fail(tmp_path):
+    """A failing row of a FAIL expectation aborts its micro-batch before commit:
+    earlier batches are written (and their counts reported), and the next run
+    resumes at the failed batch."""
+    ss = StreamingSource(backend="PYSPARK")
+    for _ in range(3):
+        ss.write_to_delta(str(tmp_path / "source"))
+
+    node = _streaming_node(
+        tmp_path,
+        [
+            models.DataQualityExpectation(
+                name="no batch 1", expr="_batch_id != 1", action="FAIL"
+            ),
+            models.DataQualityExpectation(name="id_b", expr="id != 'b'", action="WARN"),
+        ],
+    )
+    node.sources[0].reader_kwargs = {"maxFilesPerTrigger": 1}
+
+    with pytest.warns(UserWarning, match="Expectation 'id_b' for node 'node0' FAILED"):
+        with pytest.raises(DataQualityCheckFailedError) as e:
+            node.execute()
+    assert str(e.value).startswith(
+        "Expectation 'no batch 1' failed on node 'node0' | expr: _batch_id != 1"
+    )
+    assert node.checks[0].status == "FAIL"
+    # WARN counts of the micro-batch written before the failure (batch 0)
+    assert node.checks[1].model_dump(exclude={"variables"}) == {
+        "fails_count": 1,
+        "rows_count": 3,
+        "status": "FAIL",
+    }
+    assert _read(tmp_path / "a") == [0, 1, 2]  # batch 0 only
+
+    # Without the expectation, the rerun resumes at batch 1
+    node = _streaming_node(tmp_path, [])
+    node.sources[0].reader_kwargs = {"maxFilesPerTrigger": 1}
+    node.execute()
+    assert _read(tmp_path / "a") == list(range(9))
+
+
+def test_streaming_upstream_node_without_sinks(tmp_path):
+    """The expectations of a node without sinks are checked in the query of the
+    downstream node that reads it, and reported on the upstream node."""
+    ss = StreamingSource(backend="PYSPARK")
+    ss.write_to_delta(str(tmp_path / "source"))
+
+    pl = models.Pipeline(
+        name="pl",
+        root_path=str(tmp_path / "root"),
+        nodes=[
+            {
+                "name": "up",
+                "source": {
+                    "path": str(tmp_path / "source"),
+                    "format": "DELTA",
+                    "as_stream": True,
+                },
+                "expectations": [
+                    {"name": "id_b", "expr": "id != 'b'", "action": "WARN"},
+                    {"name": "x1_1", "expr": "x1 != 1", "action": "DROP"},
+                ],
+            },
+            {
+                "name": "down",
+                "source": {"node_name": "up", "as_stream": True},
+                "expectations": [{"name": "x1_2", "expr": "x1 != 2", "action": "WARN"}],
+                "sinks": [
+                    {
+                        "path": str(tmp_path / "down"),
+                        "format": "DELTA",
+                        "mode": "APPEND",
+                    }
+                ],
+            },
+        ],
+    )
+    with pytest.warns(UserWarning) as record:
+        pl.execute()
+    messages = [str(r.message) for r in record]
+    assert any("'id_b' for node 'up'" in m for m in messages)
+    assert any("'x1_2' for node 'down'" in m for m in messages)
+
+    up, down = pl.nodes
+    assert [c.fails_count for c in up.checks] == [1, 1]
+    assert up.checks[0].rows_count == 3
+    assert down.checks[0].fails_count == 1
+    assert down.checks[0].rows_count == 2  # x1 == 1 dropped upstream
+    assert _read(tmp_path / "down") == [1, 2]
+
+
+def test_expectations_checkpoint_path_deprecated():
+    with pytest.warns(
+        FutureWarning, match="`expectations_checkpoint_path` is deprecated"
+    ):
+        node = models.PipelineNode(
+            name="node0",
+            source={"table_name": "t"},
+            expectations_checkpoint_path="/chk",
+        )
+    assert "expectations_checkpoint_path" not in node.model_dump()
 
 
 def test_quarantine_sink_streaming_defaults_to_append(tmp_path):
@@ -255,14 +404,12 @@ def test_quarantine_sink_streaming_defaults_to_append(tmp_path):
     like a quarantine DataFrame."""
     ss = StreamingSource(backend="PYSPARK")
     source_path = str(tmp_path / "source")
-    checkpoint_path = tmp_path / "node" / "_checkpoint"
     primary_path = str(tmp_path / "primary")
     quarantine_path = str(tmp_path / "quarantine")
 
     node = models.PipelineNode(
         name="node0",
         sources=[{"path": source_path, "format": "DELTA", "as_stream": True}],
-        expectations_checkpoint_path_=checkpoint_path,
         expectations=[
             models.DataQualityExpectation(
                 name="check", expr="x1 < 3", action="QUARANTINE"

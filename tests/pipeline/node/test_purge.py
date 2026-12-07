@@ -50,12 +50,12 @@ def test_multi_sink_purge(backend, tmp_path):
 
 
 def test_checkpoint_removed(tmp_path):
-    """Streaming node with expectations creates a checkpoint; purge removes it."""
+    """A streaming sink creates a checkpoint; purge removes it."""
     from laktory._testing import StreamingSource
 
     ss_path = str(tmp_path / "source")
     sink_path = str(tmp_path / "sink")
-    checkpoint_path = tmp_path / "checkpoints" / "expectations"
+    checkpoint_path = tmp_path / "checkpoints" / "sink"
 
     ss = StreamingSource("PYSPARK")
     ss.write_to_delta(ss_path)
@@ -63,15 +63,18 @@ def test_checkpoint_removed(tmp_path):
     node = models.PipelineNode(
         name="node0",
         sources=[{"path": ss_path, "format": "DELTA", "as_stream": True}],
-        expectations_checkpoint_path_=checkpoint_path,
-        expectations=[
-            models.DataQualityExpectation(name="warn", expr="x1 < 100", action="WARN")
+        sinks=[
+            {
+                "path": sink_path,
+                "format": "DELTA",
+                "mode": "APPEND",
+                "checkpoint_path": checkpoint_path,
+            }
         ],
-        sinks=[{"path": sink_path, "format": "DELTA", "mode": "APPEND"}],
     )
     node.execute()
 
-    # Expectations checkpoint was created
+    # Sink checkpoint was created
     assert checkpoint_path.exists()
 
     node.purge()
@@ -90,7 +93,7 @@ def test_checkpoint_removed_volumes_path(tmp_path, monkeypatch):
     volume_root = tmp_path / "Volumes" / "main" / "default" / "laktory_vol"
     ss_path = str(volume_root / "source")
     sink_path = str(volume_root / "sink")
-    checkpoint_path = volume_root / "checkpoints" / "expectations"
+    checkpoint_path = volume_root / "checkpoints" / "sink"
 
     ss = StreamingSource("PYSPARK")
     ss.write_to_delta(ss_path)
@@ -98,11 +101,14 @@ def test_checkpoint_removed_volumes_path(tmp_path, monkeypatch):
     node = models.PipelineNode(
         name="node0",
         sources=[{"path": ss_path, "format": "DELTA", "as_stream": True}],
-        expectations_checkpoint_path_=checkpoint_path,
-        expectations=[
-            models.DataQualityExpectation(name="warn", expr="x1 < 100", action="WARN")
+        sinks=[
+            {
+                "path": sink_path,
+                "format": "DELTA",
+                "mode": "APPEND",
+                "checkpoint_path": checkpoint_path,
+            }
         ],
-        sinks=[{"path": sink_path, "format": "DELTA", "mode": "APPEND"}],
     )
     node.execute()
     assert checkpoint_path.exists()
@@ -123,9 +129,6 @@ def _volumes_node(tmp_path):
         root_path_="/Volumes/main/default/laktory_vol/node0",
         dataframe_backend="PYSPARK",
         sources=[{"format": "PARQUET", "path": str(tmp_path / "src/")}],
-        expectations=[
-            models.DataQualityExpectation(name="warn", expr="x1 < 100", action="WARN")
-        ],
         sinks=[{"format": "PARQUET", "path": str(tmp_path / "sink/")}],
     )
 
@@ -133,10 +136,9 @@ def _volumes_node(tmp_path):
 def test_checkpoint_removed_volumes_path_not_visible(tmp_path, monkeypatch):
     """Volumes checkpoints not visible on the local file system (e.g. serverless
     compute) are deleted through the Databricks SDK, which routes `/Volumes/`
-    paths to the Files API. Both the sink and the expectations checkpoints are
-    covered."""
+    paths to the Files API."""
     node = _volumes_node(tmp_path)
-    assert not node.expectations_checkpoint_path.exists()
+    assert not node.sinks[0].checkpoint_path.exists()
 
     mock_client = MagicMock()
     mock_client.dbfs.exists.return_value = True
@@ -145,10 +147,7 @@ def test_checkpoint_removed_volumes_path_not_visible(tmp_path, monkeypatch):
     node.purge()
 
     deleted = [c.args[0] for c in mock_client.dbfs.delete.call_args_list]
-    assert deleted == [
-        f"dbfs:{node.sinks[0].checkpoint_path.as_posix()}",
-        f"dbfs:{node.expectations_checkpoint_path.as_posix()}",
-    ]
+    assert deleted == [f"dbfs:{node.sinks[0].checkpoint_path.as_posix()}"]
     for c in mock_client.dbfs.delete.call_args_list:
         assert c.kwargs == {"recursive": True}
     mock_client.dbfs.get_status.assert_not_called()
@@ -160,7 +159,6 @@ def test_checkpoint_removed_volumes_path_not_created(tmp_path, monkeypatch):
     node = _volumes_node(tmp_path)
 
     # Checkpoints are Volumes-rooted and were never created
-    assert node.expectations_checkpoint_path.as_posix().startswith("/Volumes/")
     sink_checkpoint_path = node.sinks[0].checkpoint_path
     assert sink_checkpoint_path.as_posix().startswith("/Volumes/")
 
@@ -170,7 +168,7 @@ def test_checkpoint_removed_volumes_path_not_created(tmp_path, monkeypatch):
 
     node.purge()  # should not raise
 
-    assert mock_client.dbfs.exists.call_count == 2
+    assert mock_client.dbfs.exists.call_count == 1
     mock_client.dbfs.get_status.assert_not_called()
     mock_client.dbfs.delete.assert_not_called()
 

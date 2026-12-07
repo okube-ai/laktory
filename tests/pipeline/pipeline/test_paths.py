@@ -45,14 +45,6 @@ def test_node_root_path_fallback(tmp_path):
         assert node.root_path == tmp_path / node.name
 
 
-def test_node_checkpoint_path(tmp_path):
-    pl = _get_pl(tmp_path)
-    for node in pl.nodes:
-        assert node.expectations_checkpoint_path == (
-            tmp_path / node.name / "checkpoints" / "expectations"
-        )
-
-
 def test_sink_checkpoint_path(tmp_path):
     pl = _get_pl(tmp_path)
     for node in pl.nodes:
