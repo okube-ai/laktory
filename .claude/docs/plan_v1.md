@@ -106,6 +106,10 @@ Write a `docs/concepts/stability.md` (or similar) page stating what is covered b
 - Python 3.10 reaches end of life in October 2026: drop it in 0.14 (`requires-python >= 3.11`).
 - Review upper pins (`polars<1.32.1`, `pyspark` dev pin `<4.2.0`) and remove the ones that are no
   longer needed; strict upper bounds in a 1.x library create resolver conflicts for users.
+- Done 2026-12-07 (`chore/w6-python-311`): Python 3.11+, `polars>=2` (decided over supporting
+  1.x and 2.x: one tested major), dev `Pygments<2.20` removed (fixed upstream; needs
+  `mkdocstrings>=1.0.8` with pymdown-extensions 13). The dev `pyspark>=4.1.0,<4.2.0` pin stays
+  for now: moving to pyspark 4.3 / delta-spark 4.4 needs its own compatibility check.
 
 ### W7 — Versioned docs (#696)
 

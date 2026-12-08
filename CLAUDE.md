@@ -12,7 +12,7 @@ Laktory is a DataOps and ETL framework for building lakehouses on Databricks. It
 
 | Layer | Technology |
 |-------|-----------|
-| Language | Python 3.10+ |
+| Language | Python 3.11+ |
 | Data modeling | Pydantic v2 |
 | DataFrame abstraction | Narwhals |
 | DataFrame backends | Apache Spark (PySpark), Polars |

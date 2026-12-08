@@ -194,7 +194,7 @@ def test_csv_options(backend, tmp_path):
         assert df.columns == ["_c0", "_c1", "_c2"]
         assert df.shape[0] == 4
     elif backend == "POLARS":
-        assert df.columns == ["column_1", "column_2", "column_3"]
+        assert df.columns == ["column_0", "column_1", "column_2"]
         assert df.shape[0] == 4
 
     # With Schema

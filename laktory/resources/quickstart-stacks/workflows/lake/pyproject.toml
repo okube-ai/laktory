@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "lake"
 # version = dynamic
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 description = "An ETL and DataOps framework for building a lakehouse"
 readme = "README.md"
 dynamic = ["version"]

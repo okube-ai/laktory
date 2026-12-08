@@ -73,7 +73,7 @@ Here is an example of a pipeline declaration:
         nodes:
         - expr: |
             SELECT
-              CAST(data.created_at AS TIMESTAMP) AS created_at,
+              CAST(STRPTIME(data.created_at, '%Y-%m-%dT%H:%M:%S%z') AS TIMESTAMP) AS created_at,
               data.symbol AS name,
               data.symbol AS symbol,
               data.open AS open,
@@ -127,7 +127,7 @@ Here is an example of a pipeline declaration:
                 lk.models.DataFrameExpr(
                     expr="""
                      SELECT
-                          CAST(data.created_at AS TIMESTAMP) AS created_at,
+                          CAST(STRPTIME(data.created_at, '%Y-%m-%dT%H:%M:%S%z') AS TIMESTAMP) AS created_at,
                           data.symbol AS name,
                           data.symbol AS symbol,
                           data.open AS open,
@@ -189,7 +189,7 @@ print(pl.nodes_dict["slv_stock_prices"].output_df.to_native().collect())
 [laktory] Executing DataFrame transformer node 0 (DataFrameExpr).
 [laktory] DataFrame as 
 SELECT
-  CAST(data.created_at AS TIMESTAMP) AS created_at,
+  CAST(STRPTIME(data.created_at, '%Y-%m-%dT%H:%M:%S%z') AS TIMESTAMP) AS created_at,
   data.symbol AS name,
   data.symbol AS symbol,
   data.open AS open,
