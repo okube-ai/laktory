@@ -50,7 +50,7 @@ def window_filter(
                 ["2023-01-03T00:00:00Z", "GOOL", 201.5],
             ],
             ["created_at", "symbol", "price"],
-        ).with_columns(pl.col("created_at").cast(pl.Datetime))
+        ).with_columns(pl.col("created_at").str.to_datetime("%Y-%m-%dT%H:%M:%SZ"))
     )
 
     df = df0.laktory.window_filter(

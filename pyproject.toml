@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "laktory"
 # version = dynamic
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [
     {name = "Olivier Soucy", email = "olivier.soucy@okube.ai"},
 ]
@@ -19,7 +19,6 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -46,7 +45,7 @@ dependencies = [
 [project.optional-dependencies]
 polars = [
     "deltalake",
-    "polars<1.32.1",  # issue with 1.32.1 .__version__ is invalid
+    "polars>=2",
     "sqlparse",
 ]
 pyspark = [
@@ -67,8 +66,7 @@ dev = [
     "mkdocs>=1.6,<2",
     "mkdocs-material>=9,<10",
     "mkdocs-video",
-    "mkdocstrings[python]",
-    "Pygments<2.20",  # pymdownx 10.21 passes filename=None to HtmlFormatter; fixed in Pygments 2.20 side requires upstream pymdownx fix
+    "mkdocstrings[python]>=1.0.8",  # older versions break with pymdown-extensions 13
     "pandas",
     "plotly",
     "pre-commit",
@@ -134,7 +132,7 @@ extend-exclude=["scratch/*"]
 fix = true
 indent-width = 4
 line-length = 88  # default length. standard or many python projects
-target-version = "py312"
+target-version = "py311"
 
 [tool.ruff.format]
 docstring-code-format = true

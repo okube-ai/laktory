@@ -376,6 +376,12 @@ class FileDataSource(BaseDataSource):
         for k, v in self.reader_kwargs.items():
             kwargs[k] = v
 
+        # Polars matches a CSV schema to the header by name: read the header as a
+        # skipped row so that the schema applies by position, as with PySpark.
+        if fmt == "csv" and "schema" in kwargs and kwargs.get("has_header", True):
+            kwargs["has_header"] = False
+            kwargs["skip_rows"] = kwargs.get("skip_rows", 0) + 1
+
         return kwargs, fmt
 
     def _read_polars(self) -> nw.LazyFrame:
