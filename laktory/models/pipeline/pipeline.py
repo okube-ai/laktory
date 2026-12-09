@@ -190,7 +190,7 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
             nodes:
             - expr: |
                 SELECT
-                  CAST(data.created_at AS TIMESTAMP) AS created_at,
+                  CAST(STRPTIME(data.created_at, '%+') AS TIMESTAMP) AS created_at,
                   data.symbol AS name,
                   data.symbol AS symbol,
                   data.open AS open,

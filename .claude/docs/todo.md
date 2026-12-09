@@ -465,3 +465,17 @@ Suggested next step: check the counts of a `MERGE` sink in a live e2e on serverl
 divide by the number of evaluations or count in the writer wrapper instead (e.g. aggregate the
 batch flags once in `foreachBatch`).
 
+
+## A25 — `CAST` in a NARWHALS `sql_expr` crashes
+
+Found 2026-12-08 by the review of #728 (pre-existing on main). `SQLParser.map_sql_type`
+(`laktory/sqlparser.py`) maps `TEXT` to `engine.Utf8`, which Narwhals doesn't have, so the types
+map raises `AttributeError: module 'narwhals' has no attribute 'Utf8'` for any `CAST` (source
+`filter` / `selects`, NARWHALS column expressions), whatever the target type. Unknown types also
+map to `None` instead of an error. The `CAST` cases of `tests/test_sqlparser.py` are commented
+out, which is why CI never caught it.
+
+Why not fixed now: unrelated to the dependency baseline of #728.
+
+Suggested fix: `engine.String`, an explicit error for unsupported types (or map `INTEGER`,
+`DOUBLE`, `STRING`, ... too), and re-enable the `CAST` tests.

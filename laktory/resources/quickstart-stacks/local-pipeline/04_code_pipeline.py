@@ -48,7 +48,7 @@ node_slv = models.PipelineNode(
             models.DataFrameExpr(
                 expr="""
                     SELECT
-                      CAST(STRPTIME(data.created_at, '%Y-%m-%dT%H:%M:%S%z') AS TIMESTAMP) AS created_at,
+                      CAST(STRPTIME(data.created_at, '%+') AS TIMESTAMP) AS created_at,
                       data.symbol AS name,
                       data.symbol AS symbol,
                       data.open AS open,
