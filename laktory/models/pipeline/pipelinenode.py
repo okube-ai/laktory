@@ -1,6 +1,5 @@
 import importlib
 import itertools
-import warnings
 from pathlib import Path
 from typing import Any
 from typing import Literal
@@ -12,6 +11,7 @@ from pydantic import computed_field
 from pydantic import field_serializer
 from pydantic import model_validator
 
+from laktory._deprecation import warn_deprecated
 from laktory._logger import get_logger
 from laktory._settings import settings
 from laktory.enums import STREAMING_BACKENDS
@@ -255,13 +255,12 @@ class PipelineNode(BaseModel, PipelineChild):
                     raise DataQualityExpectationsNotSupported(e, self)
 
         if self.expectations_checkpoint_path is not None:
-            warnings.warn(
-                f"Node '{self.name}': `expectations_checkpoint_path` is deprecated since "
-                "0.14.0 and ignored: expectations on a streaming DataFrame are checked in "
-                "the sink queries, without a checkpoint of their own. It will be removed "
-                "in 0.15.0.",
-                FutureWarning,
-                stacklevel=2,
+            warn_deprecated(
+                f"Node '{self.name}': `expectations_checkpoint_path`",
+                since="0.14.0",
+                removed_in="0.15.0",
+                details="It is ignored: expectations on a streaming DataFrame are "
+                "checked in the sink queries, without a checkpoint of their own.",
             )
 
         return self

@@ -34,3 +34,15 @@ class DataQualityExpectationsNotSupported(Exception):
             ". Only ROW type expectations with 0 absolute tolerances are allowed."
         )
         super().__init__(message)
+
+
+class LaktoryDeprecationWarning(FutureWarning):
+    """
+    Warning emitted when a deprecated Laktory feature (YAML field, Python API, run
+    parameter, ...) is used.
+
+    It subclasses `FutureWarning`, which Python shows by default, since Laktory
+    deprecations mostly concern configurations rather than code. Silence it with
+    `warnings.filterwarnings("ignore", category=LaktoryDeprecationWarning)`, after
+    `from laktory.exceptions import LaktoryDeprecationWarning`.
+    """

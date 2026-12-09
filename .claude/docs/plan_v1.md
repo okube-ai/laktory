@@ -65,6 +65,10 @@ variables resolved on the raw stack data, then the stack is validated once (plan
 - Policy: a deprecated feature stays at least one minor release with a warning and a CHANGELOG
   entry under a new `### Deprecated` heading, then is removed in a later minor (or the next
   major once in 1.x).
+- Done 2026-12-09 (`feat/w3-deprecation-helper`): `laktory/_deprecation.py` (`warn_deprecated`,
+  `rename_deprecated_field`), `laktory.exceptions.LaktoryDeprecationWarning` (`FutureWarning`),
+  call sites migrated (`expectations_checkpoint_path`, resource `options`, `full_refresh=false`),
+  CHANGELOG `### Deprecated` section, policy in `architectural_patterns.md` §17.
 
 ### W4 — Decide defaults before the freeze
 

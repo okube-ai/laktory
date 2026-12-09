@@ -7,6 +7,7 @@ from laktory._testing import StreamingSource
 from laktory._testing import get_df0
 from laktory.exceptions import DataQualityCheckFailedError
 from laktory.exceptions import DataQualityExpectationsNotSupported
+from laktory.exceptions import LaktoryDeprecationWarning
 
 
 def _node_with(action, expr="x1 < 3", backend="POLARS", lazy=True):
@@ -465,7 +466,9 @@ def test_streaming_upstream_node_read_twice(tmp_path):
 
 def test_expectations_checkpoint_path_deprecated():
     with pytest.warns(
-        FutureWarning, match="`expectations_checkpoint_path` is deprecated"
+        LaktoryDeprecationWarning,
+        match="Node 'node0': `expectations_checkpoint_path` is deprecated since "
+        "Laktory 0.14.0 and will be removed in Laktory 0.15.0. It is ignored",
     ):
         node = models.PipelineNode(
             name="node0",
