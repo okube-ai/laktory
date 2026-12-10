@@ -1,17 +1,31 @@
 """Tests for the job task entry point (`_execute`) and its run parameters."""
 
 import sys
+import warnings
 
 import pytest
 
 from laktory import models
+from laktory.exceptions import LaktoryDeprecationWarning
 from laktory.models.pipeline import _execute as execute_module
 from laktory.models.pipeline._execute import check_legacy_full_refresh
 
 
-@pytest.mark.parametrize("full_refresh", [None, "", "false", False])
+@pytest.mark.parametrize("full_refresh", [None, ""])
 def test_check_legacy_full_refresh(full_refresh):
-    check_legacy_full_refresh(full_refresh)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        check_legacy_full_refresh(full_refresh)
+
+
+@pytest.mark.parametrize("full_refresh", ["false", False])
+def test_check_legacy_full_refresh_false_warns(full_refresh):
+    with pytest.warns(
+        LaktoryDeprecationWarning,
+        match=r"`full_refresh` is deprecated since Laktory 0.13.0 and will be removed "
+        r"in Laktory 0.15.0. Use `refresh` instead.",
+    ):
+        check_legacy_full_refresh(full_refresh)
 
 
 @pytest.mark.parametrize("full_refresh", ["true", "True", True])
@@ -56,9 +70,7 @@ def test_execute_script_refresh(run_execute):
     assert run_execute("--refresh", "full")["refresh"] == "full"
 
 
-def test_execute_script_legacy_full_refresh(run_execute, caplog, monkeypatch):
-    monkeypatch.setattr(execute_module.logger, "propagate", True)
-
+def test_execute_script_legacy_full_refresh(run_execute):
     # Job deployed before 0.13.0, full refresh requested: fails instead of running
     # incrementally
     with pytest.raises(ValueError, match="replaced by `refresh`"):
@@ -67,10 +79,11 @@ def test_execute_script_legacy_full_refresh(run_execute, caplog, monkeypatch):
         run_execute("--full_refresh=true", "--refresh", "incremental")
 
     # Normal run of a job deployed before 0.13.0: incremental, with a warning
-    with caplog.at_level("WARNING"):
+    with pytest.warns(
+        LaktoryDeprecationWarning, match="Redeploy jobs deployed before 0.13.0"
+    ):
         kwargs = run_execute("--full_refresh", "false")
     assert kwargs["refresh"] == "INCREMENTAL"
-    assert "redeploy jobs deployed before 0.13.0" in caplog.text
 
 
 def test_execute_script_unknown_arguments(run_execute, caplog, monkeypatch):

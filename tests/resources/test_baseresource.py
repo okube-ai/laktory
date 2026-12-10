@@ -1,8 +1,12 @@
 import warnings
 
+import pytest
+
+from laktory.exceptions import LaktoryDeprecationWarning
 from laktory.models.resources.baseresource import BaseResource
 from laktory.models.resources.baseresource import ResourceOptions
 from laktory.models.resources.databricks.catalog import Catalog
+from laktory.models.resources.databricks.schema import Schema
 from laktory.models.resources.databricks.table import Table
 
 
@@ -87,23 +91,35 @@ def test_compat_options_warns():
         r = MyResource.model_validate({"options": {"is_enabled": False}})
 
     assert r.resource_options.is_enabled is False
-    assert any(
-        issubclass(w.category, DeprecationWarning)
-        and "resource_options" in str(w.message)
-        for w in caught
-    )
+    assert [str(w.message) for w in caught] == [
+        "MyResource field `options` is deprecated since Laktory 0.11.1 and will be "
+        "removed in Laktory 1.0.0. Use `resource_options` instead."
+    ]
+    assert caught[0].category is LaktoryDeprecationWarning
+
+
+def test_compat_options_warns_resource_name():
+    # The resource name, when set, locates the resource in a stack
+    with pytest.warns(
+        LaktoryDeprecationWarning,
+        match="Schema 'raw' field `options` is deprecated",
+    ):
+        s = Schema.model_validate(
+            {"name": "raw", "catalog_name": "dev", "options": {"is_enabled": False}}
+        )
+    assert s.resource_options.is_enabled is False
 
 
 def test_compat_options_no_warn_on_native_options_field():
     # Catalog has a native `options` field - `options:` must NOT be redirected
-    # to resource_options and must NOT trigger a DeprecationWarning.
+    # to resource_options and must NOT trigger a LaktoryDeprecationWarning.
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         c = Catalog.model_validate({"name": "dev", "options": {"key": "value"}})
 
     assert c.options == {"key": "value"}
     assert c.resource_options.is_enabled is True  # default, untouched
-    assert not any(issubclass(w.category, DeprecationWarning) for w in caught)
+    assert not any(issubclass(w.category, LaktoryDeprecationWarning) for w in caught)
 
 
 def test_compat_options_no_warn_table():
@@ -122,7 +138,7 @@ def test_compat_options_no_warn_table():
 
     assert t.options == {"delta.columnMapping.mode": "name"}
     assert t.resource_options.is_enabled is True
-    assert not any(issubclass(w.category, DeprecationWarning) for w in caught)
+    assert not any(issubclass(w.category, LaktoryDeprecationWarning) for w in caught)
 
 
 def test_resource_options_and_native_options_coexist():

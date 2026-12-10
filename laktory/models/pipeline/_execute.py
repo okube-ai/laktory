@@ -1,3 +1,4 @@
+from laktory._deprecation import warn_deprecated
 from laktory._logger import get_logger
 
 logger = get_logger(__name__)
@@ -29,9 +30,13 @@ def check_legacy_full_refresh(full_refresh) -> None:
         )
 
     # `full_refresh=false` runs incrementally, as intended
-    logger.warning(
-        "`full_refresh` was replaced by `refresh` in Laktory 0.13.0: use `refresh` instead, "
-        "redeploy jobs deployed before 0.13.0 and update the triggers passing it."
+    warn_deprecated(
+        "`full_refresh`",
+        since="0.13.0",
+        removed_in="0.15.0",
+        replacement="`refresh`",
+        details="Redeploy jobs deployed before 0.13.0 and update the triggers passing it.",
+        stacklevel=3,
     )
 
 

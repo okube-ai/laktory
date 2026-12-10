@@ -487,3 +487,21 @@ The reusable pattern for opting a resource's file content into rendering — do 
 6. Wire `.build()` calls into `Stack.build()` (`laktory/models/stacks/stack.py`) so rendering runs automatically before every `preview`/`deploy`/`destroy` (which all call `env.build()` via `to_terraform()`), not only on an explicit `laktory build`.
 
 First established by `PipelineConfigWorkspaceFile` (pipeline config JSON, step 1 pre-existing via `WorkspaceFile`), generalized to `WorkspaceFile`, `Notebook`, `DbfsFile`, and `Dashboard` via `RenderableFileMixin`. `WorkspaceTree` exposes bulk opt-in via `render_paths` (glob patterns relative to `source`, matched with `PurePosixPath.match()` - a bare `*.ext` pattern matches at any depth, so it doubles as extension-based opt-in without a separate field) and sets `render_vars` on the `WorkspaceFile`/`Notebook` instances it generates per file.
+
+## 17. Deprecations
+
+Policy (W3 of `plan_v1.md`): a deprecated feature keeps working for at least one minor release,
+then is removed in a later minor (the next major once in 1.x). Each deprecation:
+
+- warns through `laktory/_deprecation.py`: `warn_deprecated(name, since, removed_in,
+  replacement, details)`, or `rename_deprecated_field(data, old, new, ...)` in a
+  `model_validator(mode="before")` for a renamed field. Both emit
+  `laktory.exceptions.LaktoryDeprecationWarning` (a `FutureWarning`, shown by default) with the
+  message "{name} is deprecated since Laktory {since} and will be removed in Laktory
+  {removed_in}. Use {replacement} instead. {details}";
+- has a CHANGELOG entry under `### Deprecated` in the release deprecating it, and under
+  `### Breaking changes` in the release removing it;
+- is tested with `pytest.warns(LaktoryDeprecationWarning, match=...)`.
+
+Removed features that still get a guided error (e.g. `dlt_template`, `${include.}`, orchestrator
+types renamed in 0.12, `full_refresh=true`) raise a `ValueError` instead: they no longer work.

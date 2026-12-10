@@ -53,7 +53,7 @@ is needed.
 
 In your resource definitions, the workspace provider is referenced like this:
 ```yaml
-options:
+resource_options:
   provider: ${resources.databricks.dev}
 ```
 

@@ -672,15 +672,13 @@ def test_refresh_parameters(tmp_path):
         pl.execute(full_refresh=True)
 
 
-def test_legacy_full_refresh_false(tmp_path, caplog, monkeypatch):
-    from laktory.models.pipeline import _execute as execute_module
+def test_legacy_full_refresh_false(tmp_path):
+    from laktory.exceptions import LaktoryDeprecationWarning
 
-    monkeypatch.setattr(execute_module.logger, "propagate", True)
     path = str(tmp_path / "t")
     pl = _pipeline(_writers(path, None, names=("a",)))
-    with caplog.at_level("WARNING"):
+    with pytest.warns(LaktoryDeprecationWarning, match="`full_refresh` is deprecated"):
         pl.execute(full_refresh=False)
-    assert "`full_refresh` was replaced by `refresh`" in caplog.text
     assert _feed_counts(path) == {"a": 3}
 
 

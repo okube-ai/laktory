@@ -1,5 +1,4 @@
 import re
-import warnings
 from typing import Any
 from typing import Literal
 from typing import get_args
@@ -9,6 +8,7 @@ from pydantic import BaseModel as _BaseModel
 from pydantic import Field
 from pydantic import model_validator
 
+from laktory._deprecation import rename_deprecated_field
 from laktory.models.basemodel import BaseModel
 from laktory.models.basemodel import ModelMetaclass
 
@@ -158,15 +158,17 @@ class BaseResource(_BaseModel, metaclass=ModelMetaclass):
             return data
 
         # options → resource_options (only when no native Terraform "options" field exists)
-        if "options" in data and "resource_options" not in data:
-            if "options" not in cls.model_fields:
-                warnings.warn(
-                    "Field `options` is deprecated and will be removed in the next major version. "
-                    "Use `resource_options` instead.",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-                data["resource_options"] = data.pop("options")
+        if "options" not in cls.model_fields:
+            data = rename_deprecated_field(
+                data,
+                "options",
+                "resource_options",
+                since="0.11.1",
+                removed_in="1.0.0",
+                model=f"{cls.__name__} '{data['name']}'"
+                if isinstance(data, dict) and isinstance(data.get("name"), str)
+                else cls.__name__,
+            )
 
         return data
 
