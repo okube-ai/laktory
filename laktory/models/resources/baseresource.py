@@ -165,7 +165,9 @@ class BaseResource(_BaseModel, metaclass=ModelMetaclass):
                 "resource_options",
                 since="0.11.1",
                 removed_in="1.0.0",
-                model="Resource",
+                model=f"{cls.__name__} '{data['name']}'"
+                if isinstance(data, dict) and isinstance(data.get("name"), str)
+                else cls.__name__,
             )
 
         return data

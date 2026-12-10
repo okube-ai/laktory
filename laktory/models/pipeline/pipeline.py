@@ -1224,7 +1224,8 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
             `refresh='RESET'`.
         full_refresh:
             Replaced by `refresh` in 0.13.0: `True` raises an error (use
-            `refresh='FULL'`), `False` logs a warning and runs incrementally.
+            `refresh='FULL'`), `False` runs incrementally with a deprecation warning.
+            Removed in 0.15.0.
         params:
             Values of the pipeline `parameters` for this run.
         """

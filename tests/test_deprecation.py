@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 import warnings
 
 import pytest
@@ -24,13 +27,23 @@ def test_message():
     )
 
 
-def test_warning_shown_by_default():
-    # A FutureWarning, shown by default (unlike DeprecationWarning outside __main__)
-    assert issubclass(LaktoryDeprecationWarning, FutureWarning)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.resetwarnings()
-        warn_deprecated("`x`", since="0.14.0")
-    assert [w.category for w in caught] == [LaktoryDeprecationWarning]
+@pytest.mark.parametrize("as_deprecation_warning", [False, True])
+def test_warning_shown_by_default(as_deprecation_warning):
+    # Python's default filters (outside of pytest), for a warning located in library
+    # code: a LaktoryDeprecationWarning is shown. Control case: the same warning as a
+    # DeprecationWarning is hidden.
+    code = (
+        "import laktory._deprecation as m\n"
+        f"if {as_deprecation_warning}:\n"
+        "    m.LaktoryDeprecationWarning = DeprecationWarning\n"
+        "m.warn_deprecated('`x`', since='0.14.0', stacklevel=0)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
+    res = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=env
+    )
+    assert res.returncode == 0, res.stderr
+    assert ("`x` is deprecated" in res.stderr) is not as_deprecation_warning
 
 
 def _deprecated_api():

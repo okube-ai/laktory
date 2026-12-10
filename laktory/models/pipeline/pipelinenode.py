@@ -733,7 +733,8 @@ class PipelineNode(BaseModel, PipelineChild):
             Optional override for sinks `reset_mode` with `refresh` `FULL` or `RESET`.
         full_refresh:
             Replaced by `refresh` in 0.13.0: `True` raises an error (use
-            `refresh='FULL'`), `False` logs a warning and runs incrementally.
+            `refresh='FULL'`), `False` runs incrementally with a deprecation warning.
+            Removed in 0.15.0.
 
         Returns
         -------

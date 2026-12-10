@@ -28,8 +28,8 @@ Run parameters (`refresh`, `reset_mode`) are case-insensitive: `refresh=full` wo
 `refresh="FULL"` replaces `full_refresh=True`. A run still passing `full_refresh=true` fails
 instead of running incrementally: `pl.execute(full_refresh=True)`,
 `node.execute(full_refresh=True)`, or a job or Airflow run (e.g. a job deployed before 0.13.0, or
-an existing trigger) - redeploy the job and update the trigger. `full_refresh=false` logs a
-warning and runs incrementally.
+an existing trigger) - redeploy the job and update the trigger. `full_refresh=false` runs
+incrementally with a deprecation warning. `full_refresh` is removed in 0.15.0.
 
 ## Reset Modes
 

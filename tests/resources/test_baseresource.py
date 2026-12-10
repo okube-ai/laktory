@@ -1,9 +1,12 @@
 import warnings
 
+import pytest
+
 from laktory.exceptions import LaktoryDeprecationWarning
 from laktory.models.resources.baseresource import BaseResource
 from laktory.models.resources.baseresource import ResourceOptions
 from laktory.models.resources.databricks.catalog import Catalog
+from laktory.models.resources.databricks.schema import Schema
 from laktory.models.resources.databricks.table import Table
 
 
@@ -88,11 +91,23 @@ def test_compat_options_warns():
         r = MyResource.model_validate({"options": {"is_enabled": False}})
 
     assert r.resource_options.is_enabled is False
-    assert any(
-        issubclass(w.category, LaktoryDeprecationWarning)
-        and "resource_options" in str(w.message)
-        for w in caught
-    )
+    assert [str(w.message) for w in caught] == [
+        "MyResource field `options` is deprecated since Laktory 0.11.1 and will be "
+        "removed in Laktory 1.0.0. Use `resource_options` instead."
+    ]
+    assert caught[0].category is LaktoryDeprecationWarning
+
+
+def test_compat_options_warns_resource_name():
+    # The resource name, when set, locates the resource in a stack
+    with pytest.warns(
+        LaktoryDeprecationWarning,
+        match="Schema 'raw' field `options` is deprecated",
+    ):
+        s = Schema.model_validate(
+            {"name": "raw", "catalog_name": "dev", "options": {"is_enabled": False}}
+        )
+    assert s.resource_options.is_enabled is False
 
 
 def test_compat_options_no_warn_on_native_options_field():
