@@ -663,8 +663,11 @@ class PipelineNode(BaseModel, PipelineChild):
         Parameters
         ----------
         mode:
-            Optional override for sinks `reset_mode`.
+            Optional override for sinks `reset_mode` (`DROP` or `TRUNCATE`,
+            case-insensitive).
         """
+        _, mode = normalize_run_parameters("RESET", mode)
+
         logger.info(f"Resetting pipeline node {self.name}")
 
         if self.has_sinks:

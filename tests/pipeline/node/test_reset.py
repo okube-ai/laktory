@@ -307,8 +307,52 @@ def test_pipeline_reset_mode(tmp_path, monkeypatch):
             {"name": "slv", "sources": [{"node_name": "brz"}]},
         ],
     )
-    pl.reset(mode="TRUNCATE")
+    # Case-insensitive, as `execute(refresh="RESET", reset_mode=...)`
+    pl.reset(mode="truncate")
     assert calls == [("brz", "TRUNCATE"), ("slv", "TRUNCATE")]
+
+    with pytest.raises(ValueError, match="`reset_mode` override 'X' is not supported"):
+        pl.reset(mode="x")
+
+
+def test_node_and_sink_reset_mode_case_insensitive(tmp_path):
+    from laktory.models.datasinks.filedatasink import FileDataSink
+
+    sink = FileDataSink(path=str(tmp_path / "t"), format="DELTA")
+    assert sink._get_reset_mode("truncate") == "TRUNCATE"
+    assert sink._get_reset_mode("drop") == "DROP"
+
+    node = models.PipelineNode(
+        name="n",
+        sources=[{"path": str(tmp_path / "src"), "format": "PARQUET"}],
+        sinks=[{"path": str(tmp_path / "t"), "format": "PARQUET"}],
+    )
+    node.reset(mode="drop")  # PARQUET: DROP only
+
+
+@pytest.mark.parametrize(
+    "orchestrator", ["LAKEFLOW_DECLARATIVE_PIPELINE", "SPARK_DECLARATIVE_PIPELINE"]
+)
+def test_pipeline_reset_declarative_raises(orchestrator, monkeypatch):
+    # Tables managed by the declarative engine: same guard as `refresh="RESET"`
+    calls = []
+    monkeypatch.setattr(
+        models.PipelineNode, "reset", lambda self, mode=None: calls.append(mode)
+    )
+    pl = models.Pipeline(
+        name="pl",
+        orchestrator={"type": orchestrator},
+        nodes=[
+            {
+                "name": "brz",
+                "sources": [{"table_name": "src"}],
+                "sinks": [{"table_name": "brz"}],
+            }
+        ],
+    )
+    with pytest.raises(NotImplementedError, match=r"and `reset\(\)` are not supported"):
+        pl.reset(mode="TRUNCATE")
+    assert calls == []
 
 
 def test_purge_deprecated_aliases(tmp_path, monkeypatch):

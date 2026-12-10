@@ -1044,8 +1044,19 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
         Parameters
         ----------
         mode:
-            Optional override for sinks `reset_mode` (`DROP` or `TRUNCATE`).
+            Optional override for sinks `reset_mode` (`DROP` or `TRUNCATE`,
+            case-insensitive).
+
+        Raises
+        ------
+        NotImplementedError
+            With a declarative orchestrator (`LAKEFLOW_DECLARATIVE_PIPELINE`,
+            `SPARK_DECLARATIVE_PIPELINE`), whose tables are managed by the declarative
+            engine, as for `execute(refresh="RESET")`.
         """
+        # Same validation as `execute(refresh="RESET", reset_mode=mode)`
+        _, mode = self.validate_run_parameters("RESET", mode)
+
         logger.info(f"Resetting pipeline {self.name}")
 
         for node in self.sorted_nodes:
@@ -1167,7 +1178,7 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
             self.is_orchestrator_ldp or self.is_orchestrator_sdp
         ):
             raise NotImplementedError(
-                "`refresh='RESET'` is not supported with declarative orchestrators, whose "
+                "`refresh='RESET'` and `reset()` are not supported with declarative orchestrators, whose "
                 "tables are managed by the declarative engine. Use `refresh='FULL'` instead."
             )
 

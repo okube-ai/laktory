@@ -397,9 +397,11 @@ class BaseDataSink(BaseModel, PipelineChild):
     def _get_reset_mode(self, mode: str | None = None) -> str:
         """
         `reset_mode` used to reset the sink: the run override `mode` if set, otherwise
-        `reset_mode`. An override the sink doesn't support falls back to `DROP`.
+        `reset_mode`. An override the sink doesn't support falls back to `DROP`. The
+        override is case-insensitive, as for a run.
         """
         if mode is not None:
+            mode = mode.upper()
             if mode not in ["DROP", "TRUNCATE"]:
                 raise ValueError(
                     f"`reset_mode` override '{mode}' is not supported. Use 'DROP' or "

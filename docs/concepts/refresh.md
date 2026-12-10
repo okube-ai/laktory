@@ -90,7 +90,7 @@ can run the pipeline but not drop tables - run with `refresh=RESET`, then normal
 - Python: `pl.execute(refresh="RESET", reset_mode="DROP")`, then `pl.execute()`.
 
 Outside of a run, `reset()` deletes the data and checkpoints of a pipeline, a node or a single
-sink, with the same optional `mode` override: `pl.reset()`, `pl.nodes_dict["slv"].reset(mode="DROP")`
+sink, with the same optional `mode` override (not with a declarative orchestrator): `pl.reset()`, `pl.nodes_dict["slv"].reset(mode="DROP")`
 or `sink.reset()`. It replaces `purge()`, deprecated since 0.14.0 and removed in 0.15.0.
 
 ## Shared Sinks
