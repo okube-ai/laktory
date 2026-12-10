@@ -14,6 +14,7 @@ from pydantic import field_serializer
 from pydantic import field_validator
 from pydantic import model_validator
 
+from laktory._deprecation import warn_deprecated
 from laktory._logger import get_logger
 from laktory._settings import DEFAULT_DATABRICKS_RUNTIME_ROOT
 from laktory._settings import DEFAULT_RUNTIME_ROOT
@@ -627,8 +628,8 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
         for pl in pipelines:
             for node in pl.nodes:
                 for s in node.all_sinks:
-                    if s.purge_target is not None:
-                        groups.setdefault(s.purge_target, []).append((pl, s))
+                    if s.reset_target is not None:
+                        groups.setdefault(s.reset_target, []).append((pl, s))
 
         for target, items in groups.items():
             pl_names = list(dict.fromkeys(pl.name for pl, _ in items))
@@ -917,7 +918,7 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
     @property
     def sink_targets(self) -> dict[str, list]:
         """
-        Sinks grouped by physical target (`purge_target`).
+        Sinks grouped by physical target (`reset_target`).
 
         Returns
         -------
@@ -927,8 +928,8 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
         targets = {}
         for node in self.nodes:
             for s in node.all_sinks:
-                if s.purge_target is not None:
-                    targets.setdefault(s.purge_target, []).append(s)
+                if s.reset_target is not None:
+                    targets.setdefault(s.reset_target, []).append(s)
         return targets
 
     @property
@@ -1036,11 +1037,42 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
     # Methods                                                                 #
     # ----------------------------------------------------------------------- #
 
-    def purge(self, spark=None) -> None:
-        logger.info("Purging Pipeline")
+    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None) -> None:
+        """
+        Delete the data and checkpoints of the sinks of all nodes.
 
-        for inode, node in enumerate(self.sorted_nodes):
-            node.purge()
+        Parameters
+        ----------
+        mode:
+            Optional override for sinks `reset_mode` (`DROP` or `TRUNCATE`,
+            case-insensitive).
+
+        Raises
+        ------
+        NotImplementedError
+            With a declarative orchestrator (`LAKEFLOW_DECLARATIVE_PIPELINE`,
+            `SPARK_DECLARATIVE_PIPELINE`), whose tables are managed by the declarative
+            engine, as for `execute(refresh="RESET")`.
+        """
+        # Same validation as `execute(refresh="RESET", reset_mode=mode)`
+        _, mode = self.validate_run_parameters("RESET", mode)
+
+        logger.info(f"Resetting pipeline {self.name}")
+
+        for node in self.sorted_nodes:
+            node.reset(mode=mode)
+
+    def purge(self, spark=None) -> None:
+        """
+        Deprecated alias of `reset()`, removed in 0.15.0. `spark` is ignored.
+        """
+        warn_deprecated(
+            "`Pipeline.purge()`",
+            since="0.14.0",
+            removed_in="0.15.0",
+            replacement="`Pipeline.reset()`",
+        )
+        self.reset()
 
     def get_execution_plan(
         self,
@@ -1146,7 +1178,7 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
             self.is_orchestrator_ldp or self.is_orchestrator_sdp
         ):
             raise NotImplementedError(
-                "`refresh='RESET'` is not supported with declarative orchestrators, whose "
+                "`refresh='RESET'` and `reset()` are not supported with declarative orchestrators, whose "
                 "tables are managed by the declarative engine. Use `refresh='FULL'` instead."
             )
 

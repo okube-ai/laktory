@@ -516,7 +516,7 @@ def test_shared_streaming_sink_under_declarative_orchestrator(
     ]
     assert pl.get_sdp_streaming_table_kwargs(name) == {"name": name}
 
-    # Declarative pipelines purge shared tables once: no shared sink purge warnings
+    # Declarative pipelines reset shared tables once: no shared sink reset warnings
     assert not [w for w in recwarn if "write to" in str(w.message)]
 
 

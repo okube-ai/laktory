@@ -240,7 +240,7 @@ class TableDataSink(BaseDataSink):
             self.parent_pipeline_node._output_df = df
 
     # ----------------------------------------------------------------------- #
-    # Purge                                                                   #
+    # Reset                                                                   #
     # ----------------------------------------------------------------------- #
 
     def exists(self):
@@ -255,7 +255,7 @@ class TableDataSink(BaseDataSink):
             raise NotImplementedError()
 
     @property
-    def purge_target(self) -> str | None:
+    def reset_target(self) -> str | None:
         if self.table_type != "TABLE":
             return None
         return self.full_name
@@ -285,7 +285,7 @@ class TableDataSink(BaseDataSink):
             self.table_type == "TABLE" and (self.format or "DELTA").upper() == "DELTA"
         )
 
-    def purge(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
         """
         Delete sink data and checkpoints
 
@@ -302,7 +302,7 @@ class TableDataSink(BaseDataSink):
             spark = get_spark_session()
 
             deletes_writer_rows = self._deletes_writer_rows(mode)
-            reset_mode = None if deletes_writer_rows else self._get_purge_mode(mode)
+            reset_mode = None if deletes_writer_rows else self._get_reset_mode(mode)
 
             if deletes_writer_rows:
                 if self.exists():
@@ -346,7 +346,7 @@ class TableDataSink(BaseDataSink):
                 raise ValueError(f"`reset_mode` '{reset_mode}' is not supported.")
 
             # Remove Checkpoint
-            self._purge_checkpoint()
+            self._reset_checkpoint()
 
         else:
             raise TypeError(

@@ -165,7 +165,11 @@ Known consequence, accepted: the job script uses `parse_known_args()` and Airflo
 **incrementally without error**. CHANGELOG `### Breaking changes` entry must say so explicitly:
 redeploy jobs deployed before 0.13.0 and update triggers / Airflow `conf` passing `full_refresh`.
 
-## A9 — `purge()` -> `reset()` naming
+## A9 — `purge()` -> `reset()` naming (done)
+
+Done 2026-12-09 (`feat/a9-reset`): `reset(mode=None)` on sinks, nodes and pipelines,
+`reset_target`, private helpers renamed; `purge()` / `purge_target` deprecated aliases
+(`warn_deprecated`), to remove in 0.15.0.
 
 Since 0.13.0 the docs and run parameters say "reset" (`refresh="RESET"`, `reset_mode`), but the
 methods are still `purge`.

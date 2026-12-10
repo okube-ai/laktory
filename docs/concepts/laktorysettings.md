@@ -77,7 +77,7 @@ environments:
 
 Pipeline checkpoints are stored under `{runtime_root}/pipelines/{pipeline_name}/`.
 
-New Databricks workspaces don't support DBFS, so the `/.laktory/` default doesn't work there. On a workspace without DBFS, set `runtime_root` explicitly to a path under a [Unity Catalog Volume](https://docs.databricks.com/en/sql/language-manual/sql-ref-volumes.html) - the best alternative, since Volumes are exposed via an automatic FUSE mount on all Databricks compute (classic and serverless), so checkpoint read/write/purge all work through the plain filesystem with nothing else to configure:
+New Databricks workspaces don't support DBFS, so the `/.laktory/` default doesn't work there. On a workspace without DBFS, set `runtime_root` explicitly to a path under a [Unity Catalog Volume](https://docs.databricks.com/en/sql/language-manual/sql-ref-volumes.html) - the best alternative, since Volumes are exposed via an automatic FUSE mount on all Databricks compute (classic and serverless), so checkpoint read/write/reset all work through the plain filesystem with nothing else to configure:
 
 ```yaml title="stack.yaml"
 settings:
