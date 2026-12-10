@@ -56,14 +56,14 @@ class PipelineViewDataSink(BaseDataSink):
         logger.info(f"Creating DLT view {self.pipeline_view_name}")
 
     # ----------------------------------------------------------------------- #
-    # Purge                                                                   #
+    # Reset                                                                   #
     # ----------------------------------------------------------------------- #
 
-    def purge(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
         """
         Delete sink data and checkpoints
 
-        View is virtual and does not materialize data, so there is nothing to purge
+        View is virtual and does not materialize data, so there is nothing to reset
         regardless of `reset_mode`.
         """
         return

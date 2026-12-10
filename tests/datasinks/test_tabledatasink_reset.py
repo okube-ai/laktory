@@ -14,14 +14,14 @@ def _create_table(schema, table, path):
     )
 
 
-def test_purge_drop_unchanged(tmp_path):
+def test_reset_drop_unchanged(tmp_path):
     schema, table = "default", "purge_drop"
     _create_table(schema, table, tmp_path / "drop")
 
     sink = HiveMetastoreDataSink(schema_name=schema, table_name=table)
     assert sink.reset_mode == "DROP"
 
-    sink.purge()
+    sink.reset()
     assert not sink.exists()
 
 
@@ -31,7 +31,7 @@ def test_reset_mode_override_rejects_invalid(tmp_path):
 
     sink = HiveMetastoreDataSink(schema_name=schema, table_name=table)
     with pytest.raises(ValueError):
-        sink.purge(mode="DELETE_WHERE")
+        sink.reset(mode="DELETE_WHERE")
 
 
 def test_reset_mode_override_drop(tmp_path):
@@ -41,25 +41,25 @@ def test_reset_mode_override_drop(tmp_path):
     sink = HiveMetastoreDataSink(
         schema_name=schema, table_name=table, reset_mode="TRUNCATE"
     )
-    sink.purge(mode="DROP")
+    sink.reset(mode="DROP")
     assert not sink.exists()
 
 
-def test_purge_truncate_table(tmp_path):
+def test_reset_truncate_table(tmp_path):
     schema, table = "default", "purge_truncate"
     _create_table(schema, table, tmp_path / "truncate")
 
     sink = HiveMetastoreDataSink(
         schema_name=schema, table_name=table, reset_mode="TRUNCATE"
     )
-    sink.purge()
+    sink.reset()
 
     assert sink.exists()
     spark = get_spark_session()
     assert spark.table(sink.full_name).count() == 0
 
 
-def test_purge_truncate_view_raises(tmp_path):
+def test_reset_truncate_view_raises(tmp_path):
     schema, table, view = "default", "purge_truncate_view_src", "purge_truncate_view"
     _create_table(schema, table, tmp_path / "truncate_view_src")
 
@@ -79,7 +79,7 @@ def test_purge_truncate_view_raises(tmp_path):
 
     # Override: falls back to DROP
     sink = HiveMetastoreDataSink(schema_name=schema, table_name=view, table_type="VIEW")
-    sink.purge(mode="TRUNCATE")
+    sink.reset(mode="TRUNCATE")
     assert not sink.exists()
 
 
@@ -100,7 +100,7 @@ def test_reset_shared_where(tmp_path, caplog, monkeypatch):
         shared={"where": "client_id = 'acme'"},
     )
     with caplog.at_level("INFO"):
-        sink.purge()
+        sink.reset()
 
     assert sink.exists()
     spark = get_spark_session()
@@ -122,7 +122,7 @@ def test_reset_shared_where_requires_delta():
 
 
 @pytest.mark.parametrize("mode", ["DROP", "TRUNCATE"])
-def test_purge_checkpoint_purged_in_all_modes(mode, tmp_path):
+def test_reset_checkpoint_deleted_in_all_modes(mode, tmp_path):
     schema, table = "default", f"purge_checkpoint_{mode.lower()}"
     _create_table(schema, table, tmp_path / f"checkpoint_{mode}")
 
@@ -138,7 +138,7 @@ def test_purge_checkpoint_purged_in_all_modes(mode, tmp_path):
         checkpoint_path_=checkpoint_path,
         **kwargs,
     )
-    sink.purge()
+    sink.reset()
 
     assert not checkpoint_path.exists()
 
@@ -183,7 +183,7 @@ def _writer_counts(table):
     return {(r[0], r[1]): r[2] for r in rows}
 
 
-def test_purge_shared_multiple_writers_table(tmp_path):
+def test_reset_shared_multiple_writers_table(tmp_path):
     table = "purge_shared_writers"
     get_spark_session().sql(f"DROP TABLE IF EXISTS default.{table}")
     pl = _shared_pipeline("pl", table, (tmp_path / "t").as_posix(), True, ["a", "b"])
@@ -202,7 +202,7 @@ def test_purge_shared_multiple_writers_table(tmp_path):
     assert _writer_counts(table) == {("pl.a", "a"): 3, ("pl.b", "b"): 6}
 
 
-def test_purge_shared_legacy_table(tmp_path):
+def test_reset_shared_legacy_table(tmp_path):
     """A table written before being shared has no writer column: clear error until it is
     dropped once."""
     table = "purge_shared_legacy"
@@ -224,7 +224,7 @@ def test_purge_shared_legacy_table(tmp_path):
     assert _writer_counts(table) == {("pl.a", "a"): 3, ("pl.b", "b"): 3}
 
 
-def test_purge_shared_streaming_dropped_table(tmp_path):
+def test_reset_shared_streaming_dropped_table(tmp_path):
     """A table dropped by a reset run of one of its writers only: the checkpoints of the other
     writers are reset too, so that they reprocess their source instead of resuming."""
     from laktory import models
@@ -277,7 +277,7 @@ def test_purge_shared_streaming_dropped_table(tmp_path):
     assert _writer_counts(table) == expected
 
 
-def test_purge_shared_several_pipelines_table(tmp_path):
+def test_reset_shared_several_pipelines_table(tmp_path):
     table = "purge_shared_pipeline"
     path = (tmp_path / "t").as_posix()
     pl1 = _shared_pipeline("pl1", table, path, True, ["a"])
@@ -293,7 +293,7 @@ def test_purge_shared_several_pipelines_table(tmp_path):
     assert {r[0]: r[1] for r in rows} == {"pl1.a": 3, "pl2.b": 3}
 
 
-def test_purge_shared_where_table(tmp_path):
+def test_reset_shared_where_table(tmp_path):
     table = "purge_shared_where"
     get_spark_session().sql(f"DROP TABLE IF EXISTS default.{table}")
     path = (tmp_path / "t").as_posix()

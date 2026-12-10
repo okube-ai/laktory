@@ -83,8 +83,8 @@ def test_write(backend, fmt, tmp_path):
     # Test
     assert_dfs_equal(df, df0)
 
-    # Test purge
-    sink.purge()
+    # Test reset
+    sink.reset()
 
 
 def test_as_source_json(tmp_path):
@@ -116,24 +116,24 @@ def test_unknown_format():
     assert sink.format == "LANCE"
 
 
-def test_purge_truncate_rejected(tmp_path):
+def test_reset_truncate_rejected(tmp_path):
     # Set on the sink: rejected for formats that can't be truncated
     for fmt in ["CSV", "PARQUET"]:
         with pytest.raises(ValueError, match="is not supported by FileDataSink"):
             FileDataSink(path=str(tmp_path / "sink"), reset_mode="TRUNCATE", format=fmt)
 
 
-def test_purge_truncate_override_falls_back_to_drop(tmp_path):
+def test_reset_truncate_override_falls_back_to_drop(tmp_path):
     path = tmp_path / "sink"
     path.mkdir()
     (path / "data.csv").write_text("")
     sink = FileDataSink(path=str(path), format="CSV")
-    sink.purge(mode="TRUNCATE")
+    sink.reset(mode="TRUNCATE")
     assert not path.exists()
 
 
 @pytest.mark.parametrize("backend", ["POLARS", "PYSPARK"])
-def test_purge_truncate(backend, tmp_path):
+def test_reset_truncate(backend, tmp_path):
     """The rows are deleted, the table and its schema are kept"""
     fmt = "DELTA"
     df0 = get_df0(backend)
@@ -144,7 +144,7 @@ def test_purge_truncate(backend, tmp_path):
     sink.write(df0)
     columns = sink.as_source().read().columns
 
-    sink.purge()
+    sink.reset()
 
     df = sink.as_source().read()
     assert df.columns == columns

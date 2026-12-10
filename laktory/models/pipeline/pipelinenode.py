@@ -653,7 +653,7 @@ class PipelineNode(BaseModel, PipelineChild):
     # Execution                                                               #
     # ----------------------------------------------------------------------- #
 
-    def purge(
+    def reset(
         self,
         mode: Literal["DROP", "TRUNCATE"] | None = None,
     ):
@@ -665,15 +665,30 @@ class PipelineNode(BaseModel, PipelineChild):
         mode:
             Optional override for sinks `reset_mode`.
         """
-        logger.info(f"Purging pipeline node {self.name}")
+        logger.info(f"Resetting pipeline node {self.name}")
 
         if self.has_sinks:
             for s in self.sinks:
-                s.purge(mode=mode)
+                s.reset(mode=mode)
                 if mode is not None and s.shared is not None:
-                    self._purge_other_writers_checkpoints(s)
+                    self._reset_other_writers_checkpoints(s)
 
-    def _purge_other_writers_checkpoints(self, sink) -> None:
+    def purge(
+        self,
+        mode: Literal["DROP", "TRUNCATE"] | None = None,
+    ):
+        """
+        Deprecated alias of `reset()`, removed in 0.15.0.
+        """
+        warn_deprecated(
+            "`PipelineNode.purge()`",
+            since="0.14.0",
+            removed_in="0.15.0",
+            replacement="`PipelineNode.reset()`",
+        )
+        self.reset(mode=mode)
+
+    def _reset_other_writers_checkpoints(self, sink) -> None:
         """
         Reset the checkpoints of the other writers of a shared sink in the pipeline, after
         the whole target was reset (`reset_mode` override): resuming from their checkpoint
@@ -685,16 +700,16 @@ class PipelineNode(BaseModel, PipelineChild):
             return
         others = [
             o
-            for o in pl.sink_targets.get(sink.purge_target, [])
+            for o in pl.sink_targets.get(sink.reset_target, [])
             if o.parent_pipeline_node is not self
         ]
         for o in others:
-            o._purge_checkpoint()
+            o._reset_checkpoint()
         if others:
             names = sorted({o.parent_pipeline_node.name for o in others})
             logger.info(
                 f"Reset the checkpoints of nodes {names} also writing to "
-                f"'{sink.purge_target}'."
+                f"'{sink.reset_target}'."
             )
 
     def execute(
@@ -754,7 +769,7 @@ class PipelineNode(BaseModel, PipelineChild):
             refresh, reset_mode = normalize_run_parameters(refresh, reset_mode)
 
         if refresh == "RESET":
-            self.purge(mode=reset_mode)
+            self.reset(mode=reset_mode)
             return None
 
         # Install dependencies
@@ -777,7 +792,7 @@ class PipelineNode(BaseModel, PipelineChild):
 
         # Refresh
         if refresh == "FULL":
-            self.purge(mode=reset_mode)
+            self.reset(mode=reset_mode)
 
         # Read all declared sources into named_dfs with "sources." prefix
         if named_dfs is None:

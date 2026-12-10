@@ -17,6 +17,7 @@ from pydantic import field_serializer
 from pydantic import field_validator
 from pydantic import model_validator
 
+from laktory._deprecation import warn_deprecated
 from laktory._logger import get_logger
 from laktory.enums import DataFrameBackends
 from laktory.models.basemodel import BaseModel
@@ -90,7 +91,7 @@ def _progress_to_dict(progress) -> dict:
     return json.loads(progress.json)
 
 
-def purge_checkpoint(path, dataframe_backend, label: str = "checkpoint") -> None:
+def reset_checkpoint(path, dataframe_backend, label: str = "checkpoint") -> None:
     """
     Delete a streaming checkpoint from the local file system, DBFS or Unity Catalog
     Volumes.
@@ -368,7 +369,7 @@ class BaseDataSink(BaseModel, PipelineChild):
                 f"`reset_mode` '{mode}' has no effect when using the "
                 f"{type(self.parent_pipeline.orchestrator).__name__} - the full refresh is "
                 "handled entirely by the Databricks/Spark Declarative Pipelines engine, "
-                "which never calls Laktory's `purge()`. Remove `reset_mode` from this sink, "
+                "which never calls Laktory's `reset()`. Remove `reset_mode` from this sink, "
                 "or use the LAKEFLOW_JOB orchestrator."
             )
         raise ValueError(
@@ -393,9 +394,9 @@ class BaseDataSink(BaseModel, PipelineChild):
     def _reset_mode_label(self) -> str:
         return type(self).__name__
 
-    def _get_purge_mode(self, mode: str | None = None) -> str:
+    def _get_reset_mode(self, mode: str | None = None) -> str:
         """
-        `reset_mode` used to purge the sink: the run override `mode` if set, otherwise
+        `reset_mode` used to reset the sink: the run override `mode` if set, otherwise
         `reset_mode`. An override the sink doesn't support falls back to `DROP`.
         """
         if mode is not None:
@@ -933,7 +934,7 @@ class BaseDataSink(BaseModel, PipelineChild):
         )
 
     # ----------------------------------------------------------------------- #
-    # Purge                                                                   #
+    # Reset                                                                   #
     # ----------------------------------------------------------------------- #
 
     def exists(self):
@@ -945,15 +946,15 @@ class BaseDataSink(BaseModel, PipelineChild):
 
     def _deletes_writer_rows(self, mode: str | None) -> bool:
         """
-        `True` if a purge only deletes the rows of this writer. With a `reset_mode`
-        override, the whole target is purged instead.
+        `True` if a reset only deletes the rows of this writer. With a `reset_mode`
+        override, the whole target is reset instead.
         """
         if self.shared is None:
             return False
         if mode is None:
             return True
         logger.warning(
-            f"Resetting shared target '{self.purge_target}' entirely ({mode}), including the "
+            f"Resetting shared target '{self.reset_target}' entirely ({mode}), including the "
             "rows of the other writers: the other writers (other nodes and pipelines) need a "
             "full refresh."
         )
@@ -1058,7 +1059,7 @@ class BaseDataSink(BaseModel, PipelineChild):
         if columns is None or self.shared.column in columns:
             return
         raise ValueError(
-            f"'{self.purge_target}' is shared (`shared` options), but it has no "
+            f"'{self.reset_target}' is shared (`shared` options), but it has no "
             f"`{self.shared.column}` column identifying the writer of each row: it was "
             "written before being shared. Drop it once, e.g. by running the pipeline with "
             "`refresh='RESET'` and `reset_mode='DROP'`, then run normally."
@@ -1094,18 +1095,18 @@ class BaseDataSink(BaseModel, PipelineChild):
         return f"{quote}{self.shared.column}{quote} = '{writer_id}'"
 
     @property
-    def purge_target(self) -> str | None:
+    def reset_target(self) -> str | None:
         """
         Identifier of the physical data written by the sink. Sinks of different pipeline
-        nodes sharing a `purge_target` write to the same data. `None` if the sink does not
+        nodes sharing a `reset_target` write to the same data. `None` if the sink does not
         materialize data.
         """
         return None
 
-    def _purge_checkpoint(self):
-        purge_checkpoint(self.checkpoint_path, self.dataframe_backend)
+    def _reset_checkpoint(self):
+        reset_checkpoint(self.checkpoint_path, self.dataframe_backend)
 
-    def purge(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
         """
         Delete sink data and checkpoints
 
@@ -1116,6 +1117,31 @@ class BaseDataSink(BaseModel, PipelineChild):
             over the resolved `self.reset_mode` value for this call only.
         """
         raise NotImplementedError()
+
+    def purge(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+        """
+        Deprecated alias of `reset()`, removed in 0.15.0.
+        """
+        warn_deprecated(
+            "`purge()` of data sinks",
+            since="0.14.0",
+            removed_in="0.15.0",
+            replacement="`reset()`",
+        )
+        self.reset(mode=mode)
+
+    @property
+    def purge_target(self) -> str | None:
+        """
+        Deprecated alias of `reset_target`, removed in 0.15.0.
+        """
+        warn_deprecated(
+            "`purge_target` of data sinks",
+            since="0.14.0",
+            removed_in="0.15.0",
+            replacement="`reset_target`",
+        )
+        return self.reset_target
 
     # ----------------------------------------------------------------------- #
     # Data Sources                                                            #

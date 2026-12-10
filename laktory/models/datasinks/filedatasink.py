@@ -296,14 +296,14 @@ class FileDataSink(BaseDataSink):
             ds.write_dataset(data=df.to_arrow(), base_dir=self.path, **kwargs)
 
     # ----------------------------------------------------------------------- #
-    # Purge                                                                   #
+    # Reset                                                                   #
     # ----------------------------------------------------------------------- #
 
     def exists(self):
         return os.path.exists(self.path)
 
     @property
-    def purge_target(self) -> str | None:
+    def reset_target(self) -> str | None:
         return self.path.rstrip("/")
 
     @property
@@ -354,7 +354,7 @@ class FileDataSink(BaseDataSink):
     def _supports_shared(self) -> bool:
         return self.format.upper() == "DELTA"
 
-    def _purge_shared_data(self):
+    def _reset_shared_data(self):
         if self.dataframe_backend == DataFrameBackends.PYSPARK:
             self._delete_where_spark(
                 f"delta.`{self.path}`", self._shared_delete_predicate()
@@ -371,7 +371,7 @@ class FileDataSink(BaseDataSink):
                 f"{self.path} where {predicate}"
             )
 
-    def purge(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
         """
         Delete sink data and checkpoints
 
@@ -382,13 +382,13 @@ class FileDataSink(BaseDataSink):
             over the resolved `self.reset_mode` value for this call only.
         """
         deletes_writer_rows = self._deletes_writer_rows(mode)
-        reset_mode = None if deletes_writer_rows else self._get_purge_mode(mode)
+        reset_mode = None if deletes_writer_rows else self._get_reset_mode(mode)
 
         # Remove Data
         if deletes_writer_rows:
             if self.exists():
                 self._check_writer_column()
-                self._purge_shared_data()
+                self._reset_shared_data()
         elif reset_mode == "TRUNCATE":
             if self.exists():
                 self._truncate()
@@ -404,7 +404,7 @@ class FileDataSink(BaseDataSink):
         # TODO: Add support for Databricks dbfs / workspace / Volume?
 
         # Remove Checkpoint
-        self._purge_checkpoint()
+        self._reset_checkpoint()
 
     # ----------------------------------------------------------------------- #
     # Source                                                                  #

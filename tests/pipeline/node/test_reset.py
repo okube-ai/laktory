@@ -1,4 +1,4 @@
-"""Tests for PipelineNode.purge() and Pipeline.purge()."""
+"""Tests for PipelineNode.reset() and Pipeline.reset()."""
 
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -10,7 +10,7 @@ from laktory._testing import get_df0
 
 
 @pytest.mark.parametrize("backend", ["POLARS", "PYSPARK"])
-def test_single_sink_purge(backend, tmp_path):
+def test_single_sink_reset(backend, tmp_path):
     df0 = get_df0(backend)
     mode = "OVERWRITE" if backend == "PYSPARK" else None
     sink_path = str(tmp_path / "sink") + ("/" if backend == "PYSPARK" else "")
@@ -22,14 +22,14 @@ def test_single_sink_purge(backend, tmp_path):
     )
     node.execute()
 
-    # Sink exists before purge
+    # Sink exists before reset
     assert Path(sink_path).exists()
-    node.purge()
+    node.reset()
     assert not Path(sink_path).exists()
 
 
 @pytest.mark.parametrize("backend", ["PYSPARK"])
-def test_multi_sink_purge(backend, tmp_path):
+def test_multi_sink_reset(backend, tmp_path):
     df0 = get_df0(backend)
 
     table_path = tmp_path / "df0/"
@@ -46,11 +46,11 @@ def test_multi_sink_purge(backend, tmp_path):
         ],
         transformer={"nodes": [{"expr": "SELECT id FROM {df}"}]},
     )
-    node.purge()  # should not raise even with multiple sinks
+    node.reset()  # should not raise even with multiple sinks
 
 
 def test_checkpoint_removed(tmp_path):
-    """A streaming sink creates a checkpoint; purge removes it."""
+    """A streaming sink creates a checkpoint; reset removes it."""
     from laktory._testing import StreamingSource
 
     ss_path = str(tmp_path / "source")
@@ -77,13 +77,13 @@ def test_checkpoint_removed(tmp_path):
     # Sink checkpoint was created
     assert checkpoint_path.exists()
 
-    node.purge()
+    node.reset()
     assert not checkpoint_path.exists()
 
 
 def test_checkpoint_removed_volumes_path(tmp_path, monkeypatch):
     """A checkpoint under a `/Volumes/{catalog}/{schema}/{volume}/...`-shaped
-    path is removed by the plain-filesystem branch of the purge logic alone
+    path is removed by the plain-filesystem branch of the reset logic alone
     (Unity Catalog Volumes are FUSE-mounted like a regular filesystem, unlike
     legacy DBFS) - the DBFS fallback (`WorkspaceClient().dbfs.*`) must never
     be reached. See `.claude/docs/plan_a6_runtime_root_volumes.md`.
@@ -116,7 +116,7 @@ def test_checkpoint_removed_volumes_path(tmp_path, monkeypatch):
     mock_client = MagicMock()
     monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda: mock_client)
 
-    node.purge()
+    node.reset()
 
     assert not checkpoint_path.exists()
     mock_client.dbfs.get_status.assert_not_called()
@@ -144,7 +144,7 @@ def test_checkpoint_removed_volumes_path_not_visible(tmp_path, monkeypatch):
     mock_client.dbfs.exists.return_value = True
     monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda: mock_client)
 
-    node.purge()
+    node.reset()
 
     deleted = [c.args[0] for c in mock_client.dbfs.delete.call_args_list]
     assert deleted == [f"dbfs:{node.sinks[0].checkpoint_path.as_posix()}"]
@@ -166,14 +166,14 @@ def test_checkpoint_removed_volumes_path_not_created(tmp_path, monkeypatch):
     mock_client.dbfs.exists.return_value = False
     monkeypatch.setattr("databricks.sdk.WorkspaceClient", lambda: mock_client)
 
-    node.purge()  # should not raise
+    node.reset()  # should not raise
 
     assert mock_client.dbfs.exists.call_count == 1
     mock_client.dbfs.get_status.assert_not_called()
     mock_client.dbfs.delete.assert_not_called()
 
 
-def test_purge_never_executed(tmp_path):
+def test_reset_never_executed(tmp_path):
     node = models.PipelineNode(
         name="node0",
         sources=[{"format": "PARQUET", "path": str(tmp_path / "src/")}],
@@ -181,7 +181,7 @@ def test_purge_never_executed(tmp_path):
             {"format": "PARQUET", "path": str(tmp_path / "sink/"), "mode": "OVERWRITE"}
         ],
     )
-    node.purge()  # should not raise
+    node.reset()  # should not raise
 
 
 @pytest.mark.parametrize(
@@ -272,7 +272,7 @@ def test_reset_mode_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("backend", ["POLARS", "PYSPARK"])
-def test_pipeline_purge(backend, tmp_path):
+def test_pipeline_reset(backend, tmp_path):
     df0 = get_df0(backend)
     mode = "OVERWRITE" if backend == "PYSPARK" else None
     brz_path = str(tmp_path / "brz") + ("/" if backend == "PYSPARK" else "")
@@ -286,8 +286,82 @@ def test_pipeline_purge(backend, tmp_path):
     pl.execute()
     assert Path(brz_path).exists()
 
-    pl.purge()
+    pl.reset()
     assert not Path(brz_path).exists()
+
+
+def test_pipeline_reset_mode(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        models.PipelineNode,
+        "reset",
+        lambda self, mode=None: calls.append((self.name, mode)),
+    )
+    pl = models.Pipeline(
+        name="pl",
+        nodes=[
+            {
+                "name": "brz",
+                "sources": [{"path": str(tmp_path / "src"), "format": "PARQUET"}],
+            },
+            {"name": "slv", "sources": [{"node_name": "brz"}]},
+        ],
+    )
+    pl.reset(mode="TRUNCATE")
+    assert calls == [("brz", "TRUNCATE"), ("slv", "TRUNCATE")]
+
+
+def test_purge_deprecated_aliases(tmp_path, monkeypatch):
+    from laktory.exceptions import LaktoryDeprecationWarning
+    from laktory.models.datasinks.filedatasink import FileDataSink
+
+    calls = []
+    for cls in [models.Pipeline, models.PipelineNode, FileDataSink]:
+        monkeypatch.setattr(
+            cls,
+            "reset",
+            lambda self, mode=None, _cls=cls.__name__: calls.append((_cls, mode)),
+        )
+    pl = models.Pipeline(
+        name="pl",
+        nodes=[
+            {
+                "name": "brz",
+                "sources": [{"path": str(tmp_path / "src"), "format": "PARQUET"}],
+                "sinks": [{"path": str(tmp_path / "brz"), "format": "PARQUET"}],
+            }
+        ],
+    )
+    node = pl.nodes[0]
+    sink = node.sinks[0]
+
+    msg = "is deprecated since Laktory 0.14.0 and will be removed in Laktory 0.15.0"
+    with pytest.warns(
+        LaktoryDeprecationWarning,
+        match=rf"`Pipeline.purge\(\)` {msg}. Use `Pipeline.reset\(\)`",
+    ):
+        pl.purge(spark=None)
+    with pytest.warns(
+        LaktoryDeprecationWarning,
+        match=rf"`PipelineNode.purge\(\)` {msg}. Use `PipelineNode.reset\(\)`",
+    ):
+        node.purge(mode="DROP")
+    with pytest.warns(
+        LaktoryDeprecationWarning,
+        match=rf"`purge\(\)` of data sinks {msg}. Use `reset\(\)`",
+    ):
+        sink.purge(mode="TRUNCATE")
+    assert calls == [
+        ("Pipeline", None),
+        ("PipelineNode", "DROP"),
+        ("FileDataSink", "TRUNCATE"),
+    ]
+
+    with pytest.warns(
+        LaktoryDeprecationWarning,
+        match=f"`purge_target` of data sinks {msg}. Use `reset_target`",
+    ):
+        assert sink.purge_target == sink.reset_target
 
 
 # --------------------------------------------------------------------------- #
