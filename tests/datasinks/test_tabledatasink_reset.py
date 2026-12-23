@@ -466,7 +466,7 @@ def test_reset_replace_default(tmp_path):
     after = _detail(full_name)
     assert spark.table(full_name).count() == 0
     assert spark.table(full_name).columns == ["id", "client_id"]
-    assert _history(full_name)[0] == "CREATE OR REPLACE TABLE AS SELECT"
+    assert _history(full_name)[0] == "CREATE OR REPLACE TABLE"
     assert len(_history(full_name)) == 4
     assert after["location"] == before["location"]
     assert after["properties"]["team"] == "data"
@@ -588,7 +588,7 @@ def test_full_refresh_replace_schema_change(tmp_path):
     # Same schema: table replaced once, then written
     _replace_pipeline(table, path, "id, x1").execute(refresh="full")
     assert spark.table(full_name).count() == 3
-    assert _history(full_name)[:2] == ["WRITE", "CREATE OR REPLACE TABLE AS SELECT"]
+    assert _history(full_name)[:2] == ["WRITE", "CREATE OR REPLACE TABLE"]
     assert len(_history(full_name)) == n + 2
 
     # New schema (column added, type changed): replaced again with the new schema
@@ -600,8 +600,8 @@ def test_full_refresh_replace_schema_change(tmp_path):
     assert dict(df.dtypes) == {"id": "string", "x1": "string", "_idx": "bigint"}
     assert _history(full_name)[:3] == [
         "WRITE",
-        "CREATE OR REPLACE TABLE AS SELECT",
-        "CREATE OR REPLACE TABLE AS SELECT",
+        "CREATE OR REPLACE TABLE",
+        "CREATE OR REPLACE TABLE",
     ]
     assert _detail(full_name)["properties"]["team"] == "data"
 
@@ -685,7 +685,7 @@ def test_full_refresh_replace_streaming(tmp_path):
     df = spark.table(full_name)
     assert df.count() == 3
     assert "version" in df.columns
-    assert "CREATE OR REPLACE TABLE AS SELECT" in _history(full_name)
+    assert "CREATE OR REPLACE TABLE" in _history(full_name)
 
 
 def test_reset_replace_delta_managed_properties():
@@ -713,3 +713,79 @@ def test_reset_replace_delta_managed_properties():
     assert props["delta.enableChangeDataFeed"] == "true"
     assert props["delta.enableRowTracking"] == "true"
     assert props["team"] == "data"
+
+
+def test_reset_replace_keeps_columns():
+    """A replace keeps `NOT NULL` columns, column comments and defaults, and `CHECK`
+    constraints (a CTAS would make every column nullable)."""
+    spark = get_spark_session()
+    full_name = "default.reset_replace_columns"
+    _drop_managed_table(full_name)
+    spark.sql(
+        f"CREATE TABLE {full_name} (id BIGINT NOT NULL COMMENT 'the id', "
+        "x DOUBLE DEFAULT 1.0) USING DELTA "
+        "TBLPROPERTIES ('delta.feature.allowColumnDefaults' = 'supported')"
+    )
+    spark.sql(f"ALTER TABLE {full_name} ADD CONSTRAINT pos CHECK (x > 0)")
+    spark.sql(f"INSERT INTO {full_name} VALUES (1, 2.0)")
+
+    HiveMetastoreDataSink(
+        schema_name="default", table_name="reset_replace_columns"
+    ).reset()
+
+    fields = {f.name: f for f in spark.table(full_name).schema.fields}
+    assert spark.table(full_name).count() == 0
+    assert not fields["id"].nullable
+    assert fields["id"].metadata.get("comment") == "the id"
+    assert fields["x"].nullable
+    assert fields["x"].metadata.get("CURRENT_DEFAULT") == "1.0"
+    assert _detail(full_name)["properties"]["delta.constraints.pos"] == "x > 0"
+
+
+def test_reset_replace_shared_then_normal_run(tmp_path):
+    """After a `RESET` run with the `REPLACE` override, a normal run of shared writers
+    with different columns keeps the rows of every writer: once a writer wrote, the table
+    is not replaced again."""
+    from laktory import models
+    from laktory._testing import get_df0
+
+    table = "reset_replace_shared_rerun"
+    path = (tmp_path / "t").as_posix()
+    get_spark_session().sql(f"DROP TABLE IF EXISTS default.{table}")
+
+    def _pl():
+        nodes = []
+        for name, select in [("a", "id, x1"), ("b", "id, x1, _idx")]:
+            node = {
+                "name": name,
+                "sources": [{"df": get_df0("PYSPARK")}],
+                "transformer": {"nodes": [{"expr": f"SELECT {select} FROM {{df}}"}]},
+                "sinks": [
+                    {
+                        "schema_name": "default",
+                        "table_name": table,
+                        "mode": "APPEND",
+                        "writer_kwargs": {"path": path, "mergeSchema": "true"},
+                        "shared": True,
+                    }
+                ],
+            }
+            if name == "b":
+                node["depends_on"] = ["a"]
+            nodes.append(node)
+        return models.Pipeline(name="pl", dataframe_backend="PYSPARK", nodes=nodes)
+
+    pl = _pl()
+    pl.execute()
+    pl.execute(refresh="RESET", reset_mode="REPLACE")
+    assert get_spark_session().table(f"default.{table}").count() == 0
+    pl.execute()
+
+    rows = (
+        get_spark_session()
+        .table(f"default.{table}")
+        .groupBy("_laktory_writer")
+        .count()
+        .collect()
+    )
+    assert {r[0]: r[1] for r in rows} == {"pl.a": 3, "pl.b": 3}

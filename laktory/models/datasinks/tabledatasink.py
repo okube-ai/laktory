@@ -420,45 +420,78 @@ class TableDataSink(BaseDataSink):
         Unity Catalog, its id). The Delta table id changes: streaming consumers of the table
         need a full refresh, as with `DROP`. Old data files are
         kept until `VACUUM`. Table properties (e.g. change data feed), comment,
-        partitioning and clustering are reset by a replace: they are copied from the current
-        table, except the properties managed by Delta.
+        partitioning, clustering, `NOT NULL` columns and column defaults are reset by a
+        replace: they are copied from the current table, except the properties managed by
+        Delta.
         """
+        from delta.tables import DeltaTable
+        from pyspark.sql.types import StructField
+        from pyspark.sql.types import StructType
+
         from laktory import get_spark_session
 
         spark = get_spark_session()
 
         detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first().asDict()
         names = [f.name for f in schema.fields]
+        # Columns that are `NOT NULL` in the current table stay so. Unlike a CTAS
+        # (`writeTo().createOrReplace()`), the Delta table builder keeps nullability.
+        not_null = {
+            f.name for f in spark.table(self.full_name).schema.fields if not f.nullable
+        }
+        schema = StructType(
+            [
+                StructField(
+                    f.name,
+                    f.dataType,
+                    f.nullable and f.name not in not_null,
+                    f.metadata,
+                )
+                for f in schema.fields
+            ]
+        )
 
-        writer = spark.createDataFrame(data=[], schema=schema).writeTo(self.full_name)
         # The table keeps its location (external tables included)
-        writer = writer.using(self.format.lower())
+        builder = DeltaTable.createOrReplace(spark).tableName(self.full_name)
+        builder = builder.addColumns(schema)
         for k, v in (detail.get("properties") or {}).items():
             if not k.startswith(_REPLACE_SKIPPED_PROPERTIES):
-                writer = writer.tableProperty(k, v)
+                builder = builder.property(k, v)
         if detail.get("description"):
-            writer = writer.tableProperty("comment", detail["description"])
+            builder = builder.comment(detail["description"])
         partitions = [c for c in detail.get("partitionColumns") or [] if c in names]
         if partitions:
-            from pyspark.sql import functions as F
-
-            writer = writer.partitionedBy(*[F.col(c) for c in partitions])
-        writer.createOrReplace()
+            builder = builder.partitionedBy(*partitions)
+        builder.execute()
 
         clustering = [c for c in detail.get("clusteringColumns") or [] if c in names]
         if clustering:
             cols = ", ".join(f"`{c}`" for c in clustering)
             spark.sql(f"ALTER TABLE {self.full_name} CLUSTER BY ({cols})")
 
+        # The builder drops column defaults
+        for f in schema.fields:
+            default = f.metadata.get("CURRENT_DEFAULT")
+            if default is not None:
+                spark.sql(
+                    f"ALTER TABLE {self.full_name} ALTER COLUMN `{f.name}` "
+                    f"SET DEFAULT {default}"
+                )
+
     def _replace_schema(self, df) -> None:
         """
         After a `REPLACE` reset, replace the (empty) table again if the schema of the data
         to write differs from the table's, e.g. a column added or with a new type: a full
-        refresh then works with a new schema, as with `DROP`.
+        refresh then works with a new schema, as with `DROP`. Only while the table is still
+        empty: once a writer of a shared table wrote its rows (e.g. a normal run after a
+        `RESET` run), a replace would delete them.
         """
         from laktory import get_spark_session
 
         self._replace_schema_on_create = False
+        spark = get_spark_session()
+        if not spark.table(self.full_name).isEmpty():
+            return
 
         if self.merge_cdc_options is not None:
             native_df = df.to_native()
@@ -472,7 +505,7 @@ class TableDataSink(BaseDataSink):
         def _fields(s):
             return [(f.name, f.dataType) for f in s.fields]
 
-        current = get_spark_session().table(self.full_name).schema
+        current = spark.table(self.full_name).schema
         if _fields(schema) == _fields(current):
             return
 

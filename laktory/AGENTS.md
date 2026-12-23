@@ -273,7 +273,7 @@ Inherits common fields from `BaseDataSource`.
 | `is_quarantine` | `bool` | `false` | Stores rows that fail `expectations` |
 | `checkpoint_path` | `str` | `null` | Checkpoint directory for streaming writes |
 | `metadata` | `TableDataSinkMetadata` | `null` | Table/column-level comments, tags, and Delta properties |
-| `reset_mode` | `DROP \| TRUNCATE` | `DROP` | How the sink is reset on a full refresh or reset run. Set per sink only (not on nodes, pipelines or settings). Partial reset: `shared.where` |
+| `reset_mode` | `DROP \| TRUNCATE \| REPLACE` | `null`: `REPLACE` for Delta tables and views (not with declarative orchestrators), `DROP` otherwise | How the sink is reset on a full refresh or reset run. Set per sink only (not on nodes, pipelines or settings). Partial reset: `shared.where` |
 | `shared` | `DataSinkSharedOptions` \| `bool` | `null` | Options for a sink written by several nodes / pipelines (`true` for defaults): `writer_id`, `column`, `where`. See [Shared sinks](#data-pipeline--shared-sinks) |
 
 ---
@@ -912,7 +912,7 @@ What a run does is selected with `refresh`:
   with a message pointing to `refresh` (redeploy jobs deployed before 0.13.0), `false` only
   warns - never generate it.
 - How a sink is reset is set by `reset_mode`: `REPLACE` (default for Delta tables since 0.14.0:
-  `CREATE OR REPLACE TABLE`, keeps the UC table, grants, tags, history, properties; the next
+  `CREATE OR REPLACE TABLE`, keeps the UC table, grants, tags, history, properties, CHECK constraints, NOT NULL, column comments/defaults - not PK/FK constraints; the next
   write replaces it again if its schema changed; new Delta id, so streaming consumers incl.
   TRIGGERED / CONTINUOUS synced tables still need a full refresh - `TRUNCATE` keeps them; on a view: keeps the view, the next write runs `ALTER VIEW ... AS`, default for views too), `DROP` (default for other sinks; recreated on next
   write), `TRUNCATE` (keeps table, schema, grants; also DELTA files - same table id). Only sinks
