@@ -472,7 +472,6 @@ def test_reset_replace_default(tmp_path):
     assert after["properties"]["team"] == "data"
     assert after["description"] == "Stock prices"
     assert after["partitionColumns"] == ["client_id"]
-    assert sink._replace_schema_on_create
 
     # Missing table: nothing to replace
     spark.sql(f"DROP TABLE {full_name}")
@@ -789,3 +788,90 @@ def test_reset_replace_shared_then_normal_run(tmp_path):
         .collect()
     )
     assert {r[0]: r[1] for r in rows} == {"pl.a": 3, "pl.b": 3}
+
+
+def test_reset_then_run_new_pipeline_schema_change(tmp_path):
+    """A `RESET` run, then a normal run with a type change from another pipeline object
+    (e.g. another job run or Airflow task): the empty table is replaced with the new
+    schema."""
+    spark = get_spark_session()
+    table = "reset_replace_new_process"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1").execute()
+    _replace_pipeline(table, path, "id, x1").execute(refresh="RESET")
+    assert spark.table(full_name).count() == 0
+
+    _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1").execute()
+    df = spark.table(full_name)
+    assert df.count() == 3
+    assert dict(df.dtypes) == {"id": "string", "x1": "string"}
+
+    # Not empty: not replaced (rows kept), the write fails as with any type change
+    with pytest.raises(Exception):
+        _replace_pipeline(table, path, "id, CAST(x1 AS DOUBLE) AS x1").execute()
+    assert spark.table(full_name).count() == 3
+
+
+def test_full_refresh_replace_drops_constraint_on_removed_column(tmp_path):
+    """A `CHECK` constraint on a column no longer in the schema is not copied."""
+    spark = get_spark_session()
+    table = "reset_replace_constraint"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1, _idx").execute()
+    spark.sql(f"ALTER TABLE {full_name} ADD CONSTRAINT x1_min CHECK (x1 > -1000)")
+    spark.sql(f"ALTER TABLE {full_name} ADD CONSTRAINT idx_pos CHECK (_idx >= 0)")
+
+    _replace_pipeline(table, path, "id, _idx").execute(refresh="full")
+    _replace_pipeline(table, path, "id, _idx").execute()
+
+    props = _detail(full_name)["properties"]
+    assert spark.table(full_name).count() == 6
+    assert "delta.constraints.x1_min" not in props
+    assert props["delta.constraints.idx_pos"] == "_idx >= 0"
+
+
+def test_generated_columns():
+    from laktory.models.datasinks.tabledatasink import _generated_columns
+    from laktory.models.datasinks.tabledatasink import _missing_columns
+
+    ddl = """CREATE TABLE laktory.default.t (
+  sk BIGINT GENERATED ALWAYS AS IDENTITY (START WITH 1 INCREMENT BY 1),
+  id STRING COMMENT 'not GENERATED here',
+  x1 BIGINT,
+  `x 2` BIGINT GENERATED ALWAYS AS (x1 * 2))
+USING delta"""
+    assert _generated_columns(ddl) == ["sk", "x 2"]
+    assert _generated_columns(None) == []
+    assert _missing_columns("x1 > -1000 AND `X2` IS NOT NULL", ["x2", "id"]) == ["x1"]
+
+
+def test_reset_replace_warns_generated_columns(monkeypatch, caplog):
+    from laktory.models.datasinks import tabledatasink
+
+    monkeypatch.setattr(tabledatasink.logger, "propagate", True)
+    spark = get_spark_session()
+    full_name = "default.reset_replace_generated"
+    _drop_managed_table(full_name)
+    spark.sql(f"CREATE TABLE {full_name} (sk BIGINT, x1 BIGINT) USING DELTA")
+    sink = HiveMetastoreDataSink(
+        schema_name="default", table_name="reset_replace_generated"
+    )
+    monkeypatch.setattr(
+        type(sink),
+        "_show_create_table",
+        lambda self: (
+            f"CREATE TABLE {full_name} (\n"
+            "  sk BIGINT GENERATED ALWAYS AS IDENTITY (START WITH 1 INCREMENT BY 1),\n"
+            "  x1 BIGINT)\nUSING delta"
+        ),
+    )
+    with caplog.at_level("WARNING"):
+        sink.reset()
+    assert "['sk']" in caplog.text
+    assert "TRUNCATE" in caplog.text

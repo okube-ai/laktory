@@ -501,3 +501,15 @@ Why not fixed now: unrelated to the dependency baseline of #728.
 
 Suggested fix: `engine.String`, an explicit error for unsupported types (or map `INTEGER`,
 `DOUBLE`, `STRING`, ... too), and re-enable the `CAST` tests.
+
+## A26 — `reset_mode: ${vars.x}` rejected at validation
+
+Found 2026-12-23 by the second review of #732 (pre-existing on main, with `TRUNCATE`).
+`BaseDataSink.validate_reset_mode` compares the raw value with the supported modes before
+variables are injected, so the documented `reset_mode: ${vars.reset_mode}` (`refresh.md`,
+`AGENTS.md`) fails with "`reset_mode` '${vars.rm}' is not supported by table ...".
+
+Why not fixed now: pre-existing, unrelated to the `REPLACE` mode of #732.
+
+Suggested fix: skip `validate_reset_mode` while the value is a `${...}` placeholder (it is
+validated again after injection), with a test of a sink using `reset_mode: ${vars.x}`.

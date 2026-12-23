@@ -52,15 +52,18 @@ incrementally with a deprecation warning. `full_refresh` is removed in 0.15.0.
   in the same Delta table, and a synced table syncs the deletes.
 - On a full refresh, the table is replaced with its current schema when it is reset, then again
   with the schema of the data written, if it changed (e.g. a column added): a full refresh
-  handles schema changes, as with `DROP`.
+  handles schema changes, as with `DROP`. This also applies to a normal run after a `RESET`
+  run (e.g. another job run).
+- The table is replaced again only while it is empty: once a writer has written, the table is
+  no longer replaced, so the rows of other writers of a shared table are kept.
 - The table properties, comment, partitioning, clustering, `CHECK` constraints, `NOT NULL`
-  columns, column comments and column defaults are kept. `PRIMARY KEY` and `FOREIGN KEY`
-  constraints are not: Databricks drops them on any `CREATE OR REPLACE TABLE`. Add them back
-  after the full refresh, or use `TRUNCATE`.
+  columns, column comments and column defaults are kept. A `CHECK` constraint on a column
+  that is no longer in the table is dropped (logged).
+- Not kept: `PRIMARY KEY` and `FOREIGN KEY` constraints (Databricks drops them on any
+  `CREATE OR REPLACE TABLE`; add them back after the full refresh), and the definition of
+  identity and generated columns, which become plain columns (logged). Use `TRUNCATE` to keep
+  them.
 - External tables stay external, at the same location.
-- The table is replaced again only while it is still empty: once a writer has written (e.g. a
-  normal run after a `RESET`), the table is no longer replaced, so the rows of other writers of
-  a shared table are kept.
 - As with `TRUNCATE`, the old data files are kept until `VACUUM` (history, time travel).
 
 `REPLACE` is also supported by views. A view holds no data: on a reset, it is kept as is, and

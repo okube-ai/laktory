@@ -33,6 +33,31 @@ _REPLACE_SKIPPED_PROPERTIES = (
 )
 
 
+def _missing_columns(expr: str, names: list[str]) -> list[str]:
+    """Columns referenced by the SQL expression `expr` that are not in `names`"""
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        parsed = sqlglot.parse_one(expr, read="databricks")
+    except Exception:
+        return []
+    lower = {n.lower() for n in names}
+    cols = {c.name for c in parsed.find_all(exp.Column)}
+    return sorted(c for c in cols if c.lower() not in lower)
+
+
+def _generated_columns(ddl: str | None) -> list[str]:
+    """Identity and generated columns declared in a `SHOW CREATE TABLE` statement"""
+    if not ddl:
+        return []
+    pattern = re.compile(
+        r"^\s*(`[^`]+`|[^\s`(]+)\s+.*?\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\b",
+        re.MULTILINE | re.IGNORECASE,
+    )
+    return [m.group(1).strip("`") for m in pattern.finditer(ddl)]
+
+
 class TableDataSink(BaseDataSink):
     catalog_name: str | None = Field(
         None,
@@ -59,7 +84,6 @@ class TableDataSink(BaseDataSink):
         "TABLE",
         description="Type of table. 'TABLE' and 'VIEW' are currently supported.",
     )
-    _replace_schema_on_create: bool = False
 
     @model_validator(mode="after")
     def validate_backend(self) -> Any:
@@ -162,7 +186,7 @@ class TableDataSink(BaseDataSink):
             return False
 
         if self.exists():
-            if self._replace_schema_on_create and df is not None:
+            if df is not None and self._replaces_empty_table:
                 self._update_backend_from_df(df)
                 self._replace_schema(df)
             logger.info("Table exists. Skipping.")
@@ -378,14 +402,14 @@ class TableDataSink(BaseDataSink):
             elif reset_mode == "REPLACE":
                 if self.exists():
                     logger.info(f"Replacing table {self.full_name} with an empty table")
-                    # Same schema: the next write replaces it again if its schema differs.
+                    # Same schema: the next write replaces it again if its schema differs
+                    # (`create()`), as long as the table is empty.
                     # Writers of a shared target may replace it concurrently (`reset_mode`
                     # override of a `refresh="RESET"` run): a replace can be retried.
                     retry_on_concurrent_commit(
                         lambda: self._replace_table(spark.table(self.full_name).schema),
                         label=self.full_name,
                     )
-                    self._replace_schema_on_create = True
 
             elif reset_mode == "TRUNCATE":
                 # Delta does not implement Spark's `SupportsTruncate`/`TRUNCATE TABLE` DDL
@@ -434,6 +458,14 @@ class TableDataSink(BaseDataSink):
 
         detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first().asDict()
         names = [f.name for f in schema.fields]
+
+        generated = _generated_columns(self._show_create_table())
+        if generated:
+            logger.warning(
+                f"Identity and generated columns of {self.full_name} ({generated}) are "
+                "replaced by plain columns: their definition is not kept by a `REPLACE` "
+                "reset. Use `reset_mode: TRUNCATE` to keep them."
+            )
         # Columns that are `NOT NULL` in the current table stay so. Unlike a CTAS
         # (`writeTo().createOrReplace()`), the Delta table builder keeps nullability.
         not_null = {
@@ -455,8 +487,18 @@ class TableDataSink(BaseDataSink):
         builder = DeltaTable.createOrReplace(spark).tableName(self.full_name)
         builder = builder.addColumns(schema)
         for k, v in (detail.get("properties") or {}).items():
-            if not k.startswith(_REPLACE_SKIPPED_PROPERTIES):
-                builder = builder.property(k, v)
+            if k.startswith(_REPLACE_SKIPPED_PROPERTIES):
+                continue
+            if k.startswith("delta.constraints."):
+                missing = _missing_columns(v, names)
+                if missing:
+                    logger.warning(
+                        f"CHECK constraint '{k.removeprefix('delta.constraints.')}' "
+                        f"({v}) of {self.full_name} is dropped: columns {missing} are "
+                        "no longer in the table."
+                    )
+                    continue
+            builder = builder.property(k, v)
         if detail.get("description"):
             builder = builder.comment(detail["description"])
         partitions = [c for c in detail.get("partitionColumns") or [] if c in names]
@@ -478,20 +520,40 @@ class TableDataSink(BaseDataSink):
                     f"SET DEFAULT {default}"
                 )
 
+    @property
+    def _replaces_empty_table(self) -> bool:
+        """`True` if an existing empty table is replaced when the data written has a new
+        schema (see `_replace_schema`)."""
+        return (
+            self.table_type == "TABLE"
+            and "REPLACE" in self._supported_reset_modes
+            and self._get_reset_mode() != "TRUNCATE"
+        )
+
+    def _show_create_table(self) -> str | None:
+        """`SHOW CREATE TABLE` statement, `None` where not supported (e.g. Delta OSS)"""
+        from laktory import get_spark_session
+
+        try:
+            return (
+                get_spark_session()
+                .sql(f"SHOW CREATE TABLE {self.full_name}")
+                .first()[0]
+            )
+        except Exception:
+            return None
+
     def _replace_schema(self, df) -> None:
         """
-        After a `REPLACE` reset, replace the (empty) table again if the schema of the data
-        to write differs from the table's, e.g. a column added or with a new type: a full
-        refresh then works with a new schema, as with `DROP`. Only while the table is still
-        empty: once a writer of a shared table wrote its rows (e.g. a normal run after a
-        `RESET` run), a replace would delete them.
+        Replace an empty table if the schema of the data to write differs from the
+        table's, e.g. a column added or with a new type: after a `REPLACE` reset, a full
+        refresh (or a normal run after a `RESET` run, in any process) then works with a
+        new schema, as with `DROP`. Only while the table is empty: once a writer of a
+        shared table wrote its rows, a replace would delete them.
         """
         from laktory import get_spark_session
 
-        self._replace_schema_on_create = False
         spark = get_spark_session()
-        if not spark.table(self.full_name).isEmpty():
-            return
 
         if self.merge_cdc_options is not None:
             native_df = df.to_native()
@@ -509,7 +571,11 @@ class TableDataSink(BaseDataSink):
         if _fields(schema) == _fields(current):
             return
 
-        logger.info(f"Replacing table {self.full_name} with the new schema")
+        detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first().asDict()
+        if detail.get("format", "delta").lower() != "delta" or detail.get("numFiles"):
+            return
+
+        logger.info(f"Replacing empty table {self.full_name} with the new schema")
         self._replace_table(schema)
 
     # ----------------------------------------------------------------------- #
