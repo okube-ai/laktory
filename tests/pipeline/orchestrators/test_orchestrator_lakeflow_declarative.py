@@ -365,6 +365,7 @@ def test_ldp_view_node_raises():
     "sink_kwargs",
     [
         pytest.param({"reset_mode": "TRUNCATE"}, id="truncate"),
+        pytest.param({"reset_mode": "REPLACE"}, id="replace"),
     ],
 )
 def test_reset_mode_non_drop_raises_under_declarative_orchestrator(

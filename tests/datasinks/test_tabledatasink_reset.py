@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from laktory import get_spark_session
@@ -14,12 +16,13 @@ def _create_table(schema, table, path):
     )
 
 
-def test_reset_drop_unchanged(tmp_path):
+def test_reset_drop(tmp_path):
     schema, table = "default", "purge_drop"
     _create_table(schema, table, tmp_path / "drop")
 
-    sink = HiveMetastoreDataSink(schema_name=schema, table_name=table)
-    assert sink.reset_mode == "DROP"
+    sink = HiveMetastoreDataSink(
+        schema_name=schema, table_name=table, reset_mode="DROP"
+    )
 
     sink.reset()
     assert not sink.exists()
@@ -407,3 +410,306 @@ def test_retry_on_spark_concurrent_append(tmp_path):
     assert basedatasink.is_concurrent_commit_error(errors[0])
     rows = spark.read.format("delta").load(path).collect()
     assert sorted((r[0], r[1]) for r in rows) == [("b", 2), ("b", 3)]
+
+
+# --------------------------------------------------------------------------- #
+# REPLACE                                                                     #
+# --------------------------------------------------------------------------- #
+
+
+def _drop_managed_table(full_name):
+    """Drop a managed table and its location, which a table left by an earlier test
+    session may still hold (the table is then unknown to the metastore)"""
+    import shutil
+    from urllib.parse import urlparse
+
+    spark = get_spark_session()
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    warehouse = urlparse(spark.conf.get("spark.sql.warehouse.dir")).path
+    shutil.rmtree(Path(warehouse) / full_name.split(".")[-1], ignore_errors=True)
+
+
+def _detail(table):
+    return get_spark_session().sql(f"DESCRIBE DETAIL {table}").first().asDict()
+
+
+def _history(table):
+    return [
+        r.operation
+        for r in get_spark_session().sql(f"DESCRIBE HISTORY {table}").collect()
+    ]
+
+
+def test_reset_replace_default(tmp_path):
+    spark = get_spark_session()
+    schema, table = "default", "reset_replace"
+    full_name = f"{schema}.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "replace").as_posix()
+    spark.createDataFrame(
+        [(1, "acme"), (2, "other")], ["id", "client_id"]
+    ).write.format("DELTA").partitionBy("client_id").option("path", path).saveAsTable(
+        full_name
+    )
+    spark.sql(f"ALTER TABLE {full_name} SET TBLPROPERTIES ('team' = 'data')")
+    spark.sql(f"COMMENT ON TABLE {full_name} IS 'Stock prices'")
+    before = _detail(full_name)
+
+    sink = HiveMetastoreDataSink(
+        schema_name=schema, table_name=table, writer_kwargs={"path": path}
+    )
+    assert sink.reset_mode is None
+    assert sink._get_reset_mode() == "REPLACE"
+    sink.reset()
+
+    # Table kept (history, location, properties, comment, partitioning), data removed
+    after = _detail(full_name)
+    assert spark.table(full_name).count() == 0
+    assert spark.table(full_name).columns == ["id", "client_id"]
+    assert _history(full_name)[0] == "CREATE OR REPLACE TABLE AS SELECT"
+    assert len(_history(full_name)) == 4
+    assert after["location"] == before["location"]
+    assert after["properties"]["team"] == "data"
+    assert after["description"] == "Stock prices"
+    assert after["partitionColumns"] == ["client_id"]
+    assert sink._replace_schema_on_create
+
+    # Missing table: nothing to replace
+    spark.sql(f"DROP TABLE {full_name}")
+    sink.reset()
+    assert not sink.exists()
+
+
+def test_reset_replace_views(tmp_path):
+    spark = get_spark_session()
+    _create_table("default", "reset_replace_view_src", tmp_path / "view_src")
+    spark.sql(
+        "CREATE OR REPLACE VIEW default.reset_replace_view AS "
+        "SELECT * FROM default.reset_replace_view_src"
+    )
+    sink = HiveMetastoreDataSink(
+        schema_name="default", table_name="reset_replace_view", table_type="VIEW"
+    )
+
+    # Default: the view is kept
+    assert sink._get_reset_mode() == "REPLACE"
+    sink.reset()
+    assert sink.exists()
+
+    # Explicit DROP
+    sink.reset(mode="drop")
+    assert not sink.exists()
+
+
+def test_write_view_keeps_properties(tmp_path):
+    from laktory import models
+
+    spark = get_spark_session()
+    _create_table("default", "write_view_src", tmp_path / "view_src")
+    spark.sql("DROP VIEW IF EXISTS default.write_view")
+
+    def _pipeline(select):
+        return models.Pipeline(
+            name="pl-write-view",
+            nodes=[
+                {
+                    "name": "write_view",
+                    "source": {
+                        "schema_name": "default",
+                        "table_name": "write_view_src",
+                    },
+                    "sinks": [
+                        {
+                            "schema_name": "default",
+                            "table_name": "write_view",
+                            "table_type": "VIEW",
+                        }
+                    ],
+                    "transformer": {
+                        "nodes": [{"expr": f"SELECT {select} FROM {{df}}"}]
+                    },
+                }
+            ],
+        )
+
+    _pipeline("id").execute()
+    spark.sql("ALTER VIEW default.write_view SET TBLPROPERTIES ('team'='data')")
+
+    # Full refresh with a schema change: the view is kept and its definition replaced
+    _pipeline("id, client_id").execute(refresh="FULL")
+
+    assert spark.table("default.write_view").columns == ["id", "client_id"]
+    props = {
+        r["key"]: r["value"]
+        for r in spark.sql("SHOW TBLPROPERTIES default.write_view").collect()
+    }
+    assert props.get("team") == "data"
+
+
+def _replace_pipeline(table, path, select, **sink_kwargs):
+    from laktory import models
+    from laktory._testing import get_df0
+
+    return models.Pipeline(
+        name="pl",
+        dataframe_backend="PYSPARK",
+        nodes=[
+            {
+                "name": "slv",
+                "sources": [{"df": get_df0("PYSPARK")}],
+                "transformer": {"nodes": [{"expr": f"SELECT {select} FROM {{df}}"}]},
+                "sinks": [
+                    {
+                        "schema_name": "default",
+                        "table_name": table,
+                        "mode": "APPEND",
+                        "writer_kwargs": {"path": path},
+                    }
+                    | sink_kwargs
+                ],
+            }
+        ],
+    )
+
+
+def test_full_refresh_replace_schema_change(tmp_path):
+    spark = get_spark_session()
+    table = "reset_replace_schema"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1").execute()
+    spark.sql(f"ALTER TABLE {full_name} SET TBLPROPERTIES ('team' = 'data')")
+    _replace_pipeline(table, path, "id, x1").execute()
+    assert spark.table(full_name).count() == 6
+    n = len(_history(full_name))
+
+    # Same schema: table replaced once, then written
+    _replace_pipeline(table, path, "id, x1").execute(refresh="full")
+    assert spark.table(full_name).count() == 3
+    assert _history(full_name)[:2] == ["WRITE", "CREATE OR REPLACE TABLE AS SELECT"]
+    assert len(_history(full_name)) == n + 2
+
+    # New schema (column added, type changed): replaced again with the new schema
+    _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1, _idx").execute(
+        refresh="full"
+    )
+    df = spark.table(full_name)
+    assert df.count() == 3
+    assert dict(df.dtypes) == {"id": "string", "x1": "string", "_idx": "bigint"}
+    assert _history(full_name)[:3] == [
+        "WRITE",
+        "CREATE OR REPLACE TABLE AS SELECT",
+        "CREATE OR REPLACE TABLE AS SELECT",
+    ]
+    assert _detail(full_name)["properties"]["team"] == "data"
+
+    # Incremental run after: no replace
+    _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1, _idx").execute()
+    assert spark.table(full_name).count() == 6
+
+
+def test_full_refresh_replace_merge(tmp_path):
+    spark = get_spark_session()
+    table = "reset_replace_merge"
+    full_name = f"default.{table}"
+    # The merge target is a managed table (`writer_kwargs.path` is not used)
+    _drop_managed_table(full_name)
+    path = (tmp_path / "t").as_posix()
+    merge = {
+        "mode": "MERGE",
+        "merge_cdc_options": {
+            "primary_keys": ["id"],
+            "scd_type": 2,
+            "order_by": "_idx",
+        },
+    }
+
+    _replace_pipeline(table, path, "id, _idx, x1", **merge).execute()
+    assert spark.table(full_name).count() == 3
+    n = len(_history(full_name))
+
+    # New schema with the SCD2 columns of the merge target
+    _replace_pipeline(table, path, "id, _idx, x1, x1 * 2 AS x2", **merge).execute(
+        refresh="full"
+    )
+    df = spark.table(full_name)
+    assert "x2" in df.columns and "__start_at" in df.columns
+    assert df.count() == 3
+    # Table kept (not dropped): its history goes on
+    assert len(_history(full_name)) > n
+
+
+def test_full_refresh_replace_streaming(tmp_path):
+    from laktory import models
+    from laktory._testing import StreamingSource
+
+    spark = get_spark_session()
+    table = "reset_replace_stream"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    source = (tmp_path / "source").as_posix()
+    StreamingSource("PYSPARK").write_to_delta(source)
+
+    def _pl(select):
+        return models.Pipeline(
+            name="pl",
+            root_path=str(tmp_path / "pl"),
+            dataframe_backend="PYSPARK",
+            nodes=[
+                {
+                    "name": "slv",
+                    "sources": [{"path": source, "format": "DELTA", "as_stream": True}],
+                    "transformer": {
+                        "nodes": [{"expr": f"SELECT {select} FROM {{df}}"}]
+                    },
+                    "sinks": [
+                        {
+                            "schema_name": "default",
+                            "table_name": table,
+                            "mode": "APPEND",
+                            "writer_kwargs": {"path": (tmp_path / "t").as_posix()},
+                        }
+                    ],
+                }
+            ],
+        )
+
+    _pl("*").execute()
+    _pl("*").execute()
+    assert spark.table(full_name).count() == 3
+
+    # Full refresh with a new column: checkpoint reset, table replaced, data reprocessed
+    _pl("*, 1 AS version").execute(refresh="full")
+    df = spark.table(full_name)
+    assert df.count() == 3
+    assert "version" in df.columns
+    assert "CREATE OR REPLACE TABLE AS SELECT" in _history(full_name)
+
+
+def test_reset_replace_delta_managed_properties():
+    """Properties generated by Delta (row tracking) are not copied: Delta rejects them on
+    create. The others (change data feed, custom) are kept."""
+    spark = get_spark_session()
+    full_name = "default.reset_replace_row_tracking"
+    _drop_managed_table(full_name)
+    spark.sql(
+        f"CREATE TABLE {full_name} (id BIGINT) USING DELTA TBLPROPERTIES ("
+        "'delta.enableRowTracking' = 'true', 'delta.enableChangeDataFeed' = 'true', "
+        "'team' = 'data')"
+    )
+    spark.sql(f"INSERT INTO {full_name} VALUES (1)")
+    assert any(
+        k.startswith("delta.rowTracking.") for k in _detail(full_name)["properties"]
+    )
+
+    HiveMetastoreDataSink(
+        schema_name="default", table_name="reset_replace_row_tracking"
+    ).reset()
+
+    props = _detail(full_name)["properties"]
+    assert spark.table(full_name).count() == 0
+    assert props["delta.enableChangeDataFeed"] == "true"
+    assert props["delta.enableRowTracking"] == "true"
+    assert props["team"] == "data"

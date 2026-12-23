@@ -17,6 +17,21 @@ from laktory.models.datasources.tabledatasource import TableDataSource
 
 logger = get_logger(__name__)
 
+# Table properties managed by Delta (or the platform), not copied when a table is replaced:
+# Delta rejects some of them on create (e.g. `delta.rowTracking.*`, generated when row
+# tracking is enabled) and sets them again itself.
+_REPLACE_SKIPPED_PROPERTIES = (
+    "delta.rowTracking.",
+    "delta.columnMapping.maxColumnId",
+    "delta.feature.",
+    "delta.minReaderVersion",
+    "delta.minWriterVersion",
+    "delta.lastCommitTimestamp",
+    "delta.lastUpdateVersion",
+    "spark.sql.statistics.",
+    "databricks.internal.",
+)
+
 
 class TableDataSink(BaseDataSink):
     catalog_name: str | None = Field(
@@ -44,6 +59,7 @@ class TableDataSink(BaseDataSink):
         "TABLE",
         description="Type of table. 'TABLE' and 'VIEW' are currently supported.",
     )
+    _replace_schema_on_create: bool = False
 
     @model_validator(mode="after")
     def validate_backend(self) -> Any:
@@ -146,6 +162,9 @@ class TableDataSink(BaseDataSink):
             return False
 
         if self.exists():
+            if self._replace_schema_on_create and df is not None:
+                self._update_backend_from_df(df)
+                self._replace_schema(df)
             logger.info("Table exists. Skipping.")
             return False
 
@@ -235,7 +254,12 @@ class TableDataSink(BaseDataSink):
         logger.info(f"Creating view {self.full_name} AS {view_definition.expr}")
 
         _view = view_definition.to_sql()
-        df = spark.sql(f"CREATE OR REPLACE VIEW {self.full_name} AS {_view}")
+        if self._is_existing_view():
+            # Unlike `CREATE OR REPLACE VIEW`, keeps the view properties (on Unity
+            # Catalog, both keep the table id, grants, tags and comment).
+            df = spark.sql(f"ALTER VIEW {self.full_name} AS {_view}")
+        else:
+            df = spark.sql(f"CREATE OR REPLACE VIEW {self.full_name} AS {_view}")
         if self.parent_pipeline_node:
             self.parent_pipeline_node._output_df = df
 
@@ -254,6 +278,14 @@ class TableDataSink(BaseDataSink):
         else:
             raise NotImplementedError()
 
+    def _is_existing_view(self) -> bool:
+        from laktory import get_spark_session
+
+        spark = get_spark_session()
+        if not spark.catalog.tableExists(self.full_name):
+            return False
+        return spark.catalog.getTable(self.full_name).tableType == "VIEW"
+
     @property
     def reset_target(self) -> str | None:
         if self.table_type != "TABLE":
@@ -263,9 +295,20 @@ class TableDataSink(BaseDataSink):
     @property
     def _supported_reset_modes(self) -> list[str]:
         if self.table_type != "TABLE":
-            # Views can't be truncated
-            return ["DROP"]
-        return super()._supported_reset_modes
+            # Views can't be truncated. A view holds no data: `REPLACE` keeps it on reset,
+            # its definition is replaced by the next write.
+            return ["DROP", "REPLACE"]
+        modes = super()._supported_reset_modes
+        if not self._is_declarative and (self.format or "DELTA").upper() == "DELTA":
+            # Delta natively supports `CREATE OR REPLACE TABLE`
+            modes = modes + ["REPLACE"]
+        return modes
+
+    @property
+    def _default_reset_mode(self) -> str:
+        if "REPLACE" in self._supported_reset_modes:
+            return "REPLACE"
+        return "DROP"
 
     @property
     def _reset_mode_label(self) -> str:
@@ -285,15 +328,15 @@ class TableDataSink(BaseDataSink):
             self.table_type == "TABLE" and (self.format or "DELTA").upper() == "DELTA"
         )
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(self, mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None):
         """
         Delete sink data and checkpoints
 
         Parameters
         ----------
         mode:
-            Optional override for `reset_mode` (`DROP` or `TRUNCATE`), taking precedence
-            over the resolved `self.reset_mode` value for this call only.
+            Optional override for `reset_mode` (`DROP`, `TRUNCATE` or `REPLACE`), taking
+            precedence over the resolved `self.reset_mode` value for this call only.
         """
 
         if self.dataframe_backend == DataFrameBackends.PYSPARK:
@@ -327,6 +370,23 @@ class TableDataSink(BaseDataSink):
                             logger.info(f"Deleting data file {path}")
                             os.remove(path)
 
+            elif reset_mode == "REPLACE" and self.table_type == "VIEW":
+                logger.info(
+                    f"Keeping view {self.full_name}: its definition is replaced on write"
+                )
+
+            elif reset_mode == "REPLACE":
+                if self.exists():
+                    logger.info(f"Replacing table {self.full_name} with an empty table")
+                    # Same schema: the next write replaces it again if its schema differs.
+                    # Writers of a shared target may replace it concurrently (`reset_mode`
+                    # override of a `refresh="RESET"` run): a replace can be retried.
+                    retry_on_concurrent_commit(
+                        lambda: self._replace_table(spark.table(self.full_name).schema),
+                        label=self.full_name,
+                    )
+                    self._replace_schema_on_create = True
+
             elif reset_mode == "TRUNCATE":
                 # Delta does not implement Spark's `SupportsTruncate`/`TRUNCATE TABLE` DDL
                 # (verified: raises "Table does not support truncates"). `DELETE FROM` with
@@ -352,6 +412,72 @@ class TableDataSink(BaseDataSink):
             raise TypeError(
                 f"DataFrame backend {self.dataframe_backend} is not supported."
             )
+
+    def _replace_table(self, schema) -> None:
+        """
+        Replace the table with an empty Delta table of `schema` (`CREATE OR REPLACE TABLE`).
+        Unlike a `DROP`, the table object is kept, with its grants, tags and history (on
+        Unity Catalog, its id). The Delta table id changes: streaming consumers of the table
+        need a full refresh, as with `DROP`. Old data files are
+        kept until `VACUUM`. Table properties (e.g. change data feed), comment,
+        partitioning and clustering are reset by a replace: they are copied from the current
+        table, except the properties managed by Delta.
+        """
+        from laktory import get_spark_session
+
+        spark = get_spark_session()
+
+        detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first().asDict()
+        names = [f.name for f in schema.fields]
+
+        writer = spark.createDataFrame(data=[], schema=schema).writeTo(self.full_name)
+        # The table keeps its location (external tables included)
+        writer = writer.using(self.format.lower())
+        for k, v in (detail.get("properties") or {}).items():
+            if not k.startswith(_REPLACE_SKIPPED_PROPERTIES):
+                writer = writer.tableProperty(k, v)
+        if detail.get("description"):
+            writer = writer.tableProperty("comment", detail["description"])
+        partitions = [c for c in detail.get("partitionColumns") or [] if c in names]
+        if partitions:
+            from pyspark.sql import functions as F
+
+            writer = writer.partitionedBy(*[F.col(c) for c in partitions])
+        writer.createOrReplace()
+
+        clustering = [c for c in detail.get("clusteringColumns") or [] if c in names]
+        if clustering:
+            cols = ", ".join(f"`{c}`" for c in clustering)
+            spark.sql(f"ALTER TABLE {self.full_name} CLUSTER BY ({cols})")
+
+    def _replace_schema(self, df) -> None:
+        """
+        After a `REPLACE` reset, replace the (empty) table again if the schema of the data
+        to write differs from the table's, e.g. a column added or with a new type: a full
+        refresh then works with a new schema, as with `DROP`.
+        """
+        from laktory import get_spark_session
+
+        self._replace_schema_on_create = False
+
+        if self.merge_cdc_options is not None:
+            native_df = df.to_native()
+            self.merge_cdc_options._source_schema = native_df.schema
+            schema = self.merge_cdc_options._target_schema(native_df)
+        else:
+            schema = self._get_create_schema(df)
+        if schema is None:
+            return
+
+        def _fields(s):
+            return [(f.name, f.dataType) for f in s.fields]
+
+        current = get_spark_session().table(self.full_name).schema
+        if _fields(schema) == _fields(current):
+            return
+
+        logger.info(f"Replacing table {self.full_name} with the new schema")
+        self._replace_table(schema)
 
     # ----------------------------------------------------------------------- #
     # Source                                                                  #

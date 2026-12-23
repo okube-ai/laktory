@@ -228,6 +228,24 @@ Design:
 streaming reader survive a full refresh; schema change on full refresh works; local Spark +
 delta-spark tests.
 
+**Status (2026-12-12): implemented on `feat/a11-replace-reset`, e2e run
+(`scratch/e2e/a11-replace/`).** UC table id, grants, tags, properties (incl. CDF), comment and
+history survive a REPLACE full refresh / reset; schema changes work. Fixed during the e2e:
+Delta-managed properties (`delta.rowTracking.*`) must not be copied. **Gate not met as written:
+any `CREATE OR REPLACE` (Databricks too) gives the Delta table a new id**, so streaming consumers
+(downstream nodes, TRIGGERED / CONTINUOUS synced tables) still need a full refresh, as with DROP.
+TRUNCATE keeps the Delta id: a TRIGGERED synced table followed it, deletes included.
+
+**Decision (2026-12-23): keep REPLACE as the default for Delta tables despite the gate.** It is
+never worse than DROP (streaming consumers need a full refresh with both) and keeps the UC
+object. Documented: streaming consumers need a full refresh; `reset_mode: TRUNCATE` for
+stable-schema tables feeding streams / synced tables. Gate amended accordingly.
+
+**Views (2026-12-23): `REPLACE` also supported and default for views.** Probed on UC:
+`CREATE OR REPLACE VIEW` keeps the table id, grants, tags and comment but drops properties;
+`ALTER VIEW ... AS` keeps all of them (schema change included), while `DROP` loses everything.
+REPLACE on a view skips the drop; an existing view is written with `ALTER VIEW ... AS`.
+
 ## A12 — Default resource name prefix: strict match (DROPPED)
 
 **Decision (2026-10-23, #697): dropped.** The strict `{resource_type_id}-` prefix check would

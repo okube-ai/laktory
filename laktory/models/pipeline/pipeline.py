@@ -1037,15 +1037,15 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
     # Methods                                                                 #
     # ----------------------------------------------------------------------- #
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None) -> None:
+    def reset(self, mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None) -> None:
         """
         Delete the data and checkpoints of the sinks of all nodes.
 
         Parameters
         ----------
         mode:
-            Optional override for sinks `reset_mode` (`DROP` or `TRUNCATE`,
-            case-insensitive).
+            Optional override for sinks `reset_mode` (`DROP`, `TRUNCATE` or
+            `REPLACE`, case-insensitive).
 
         Raises
         ------
@@ -1162,7 +1162,8 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
         refresh:
             `INCREMENTAL`, `FULL` or `RESET` (case-insensitive). Defaults to `INCREMENTAL`.
         reset_mode:
-            Optional `reset_mode` override (`DROP` or `TRUNCATE`, case-insensitive).
+            Optional `reset_mode` override (`DROP`, `TRUNCATE` or `REPLACE`,
+            case-insensitive).
         node_names:
             Names of the executed nodes. If provided, the override is also validated
             against their sinks.
@@ -1207,7 +1208,7 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
         selects: list[str] | None = None,
         use_orchestrator: bool = False,
         refresh: Literal["INCREMENTAL", "FULL", "RESET"] = "INCREMENTAL",
-        reset_mode: Literal["DROP", "TRUNCATE"] | None = None,
+        reset_mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
         full_refresh: bool | None = None,
         params: dict[str, Any] | None = None,
     ) -> None:
@@ -1250,8 +1251,8 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
               data. The next run reprocesses all the data. Used to reset tables, e.g. before
               a breaking schema change, including the tables of shared sinks.
         reset_mode:
-            Override of the sinks `reset_mode` for this run (`DROP` or `TRUNCATE`), with
-            `refresh` `FULL` or `RESET`. For shared sinks (`shared`), the whole table is
+            Override of the sinks `reset_mode` for this run (`DROP`, `TRUNCATE` or
+            `REPLACE`), with `refresh` `FULL` or `RESET`. For shared sinks (`shared`), the whole table is
             reset, including the rows written by other writers: only supported with
             `refresh='RESET'`.
         full_refresh:

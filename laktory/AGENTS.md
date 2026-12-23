@@ -520,7 +520,7 @@ sinks:
   `reader_kwargs: {skipChangeCommits: true}` on a `node_name` reader, refreshes of the other
   writers have no effect, but a refresh of the writer it reads duplicates its rows downstream
   unless the reader is fully refreshed too.
-- Reset / drop a shared table as a whole: `refresh=RESET` + `reset_mode=DROP` (or `TRUNCATE`) on
+- Reset / drop a shared table as a whole: `refresh=RESET` + `reset_mode=DROP` (or `TRUNCATE`, `REPLACE`) on
   any selection of writer tasks (one is enough); the checkpoints of all its writers in the
   pipeline are reset too. `refresh=FULL` + override is rejected on shared sinks (a full
   refresh never deletes the other writers' rows).
@@ -911,13 +911,17 @@ What a run does is selected with `refresh`:
   `pl.execute(full_refresh=True)` and job / Airflow tasks receiving `full_refresh=true` fail
   with a message pointing to `refresh` (redeploy jobs deployed before 0.13.0), `false` only
   warns - never generate it.
-- How a sink is reset is set by `reset_mode`: `DROP` (default; recreated on next write),
-  `TRUNCATE` (keeps table, schema, grants; also DELTA files - same table id). Only sinks natively
-  supporting a truncate: not supported by other file formats, views or declarative
-  orchestrators: rejected if set on the sink, falls back to `DROP` if passed as a run override.
+- How a sink is reset is set by `reset_mode`: `REPLACE` (default for Delta tables since 0.14.0:
+  `CREATE OR REPLACE TABLE`, keeps the UC table, grants, tags, history, properties; the next
+  write replaces it again if its schema changed; new Delta id, so streaming consumers incl.
+  TRIGGERED / CONTINUOUS synced tables still need a full refresh - `TRUNCATE` keeps them; on a view: keeps the view, the next write runs `ALTER VIEW ... AS`, default for views too), `DROP` (default for other sinks; recreated on next
+  write), `TRUNCATE` (keeps table, schema, grants; also DELTA files - same table id). Only sinks
+  natively supporting the mode: `REPLACE` Delta tables and views, `TRUNCATE` tables (not views)
+  and DELTA files, neither with declarative orchestrators: rejected if set on the sink, falls back to `DROP`
+  if passed as a run override.
   Set per sink only: for many sinks, use a variable (`reset_mode: ${vars.reset_mode}`). To reset only the rows of a sink (e.g. `client_id = 'acme'`), use
   `shared: {where: ...}` instead.
-- Override for one run with `reset_mode` (`DROP` or `TRUNCATE`), together with `refresh` `FULL`
+- Override for one run with `reset_mode` (`DROP`, `TRUNCATE` or `REPLACE`), together with `refresh` `FULL`
   or `RESET` (rejected on `INCREMENTAL`): `pl.execute(refresh="FULL", reset_mode="DROP")`, or the
   `reset_mode` job parameter / DAG param. Rejected on a full refresh of shared sinks: run
   `refresh="RESET"` with the override first, then a normal run.

@@ -563,6 +563,15 @@ def test_run_job_options():
     assert kwargs["job_parameters"] == {"refresh": "RESET", "reset_mode": "DROP"}
     assert kwargs["only"] == ["node-a", "node-b"]
 
+    result = _run(
+        "--databricks-job", "job", "--refresh", "full", "--reset-mode", "replace"
+    )
+    assert result.exit_code == 0, result.output
+    assert _Dispatcher.calls[0][1]["job_parameters"] == {
+        "refresh": "FULL",
+        "reset_mode": "REPLACE",
+    }
+
 
 def test_run_job_params():
     result = _run("--databricks-job", "job", "--param", "client=acme", "--param", "x=")

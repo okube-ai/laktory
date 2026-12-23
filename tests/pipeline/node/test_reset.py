@@ -194,6 +194,13 @@ def test_reset_never_executed(tmp_path):
             {"schema_name": "default", "table_name": "t", "reset_mode": "TRUNCATE"},
             "TRUNCATE",
         ),
+        # Default: REPLACE for Delta tables, DROP for other tables
+        ({"schema_name": "default", "table_name": "t"}, "REPLACE"),
+        ({"schema_name": "default", "table_name": "t", "format": "PARQUET"}, "DROP"),
+        (
+            {"schema_name": "default", "table_name": "t", "reset_mode": "DROP"},
+            "DROP",
+        ),
     ],
 )
 def test_reset_mode(tmp_path, sink, expected):
@@ -204,7 +211,49 @@ def test_reset_mode(tmp_path, sink, expected):
         sources=[{"format": "PARQUET", "path": str(tmp_path / "src/")}],
         sinks=[sink],
     )
-    assert node.sinks[0].reset_mode == expected
+    assert node.sinks[0]._get_reset_mode() == expected
+
+
+@pytest.mark.parametrize(
+    "orchestrator",
+    [
+        {"type": "LAKEFLOW_DECLARATIVE_PIPELINE"},
+        {"type": "SPARK_DECLARATIVE_PIPELINE"},
+    ],
+)
+def test_reset_mode_replace_declarative(orchestrator):
+    """Declarative engines handle the full refresh: no REPLACE default, and rejected"""
+
+    def _pl(sink):
+        return models.Pipeline(
+            name="pl",
+            nodes=[
+                {
+                    "name": "node0",
+                    "source": {"table_name": "laktory.default.src"},
+                    "sinks": [{"table_name": "laktory.default.t", **sink}],
+                }
+            ],
+            orchestrator=orchestrator,
+        )
+
+    assert _pl({}).nodes[0].sinks[0]._get_reset_mode() == "DROP"
+    with pytest.raises(ValueError, match="has no effect"):
+        _pl({"reset_mode": "REPLACE"})
+
+
+def test_reset_mode_replace_rejected_on_unsupported_sink(tmp_path):
+    with pytest.raises(ValueError, match="is not supported by FileDataSink"):
+        models.FileDataSink(
+            path=str(tmp_path / "sink/"), format="DELTA", reset_mode="REPLACE"
+        )
+    with pytest.raises(ValueError, match="is not supported by table"):
+        models.HiveMetastoreDataSink(
+            schema_name="default",
+            table_name="t",
+            format="PARQUET",
+            reset_mode="REPLACE",
+        )
 
 
 @pytest.mark.parametrize("reset_mode", ["DELETE_WHERE", "NONE"])
@@ -268,7 +317,8 @@ def test_reset_mode_round_trip(tmp_path):
     )
     content = pl.orchestrator.config_file.content_dict
     pl2 = models.Pipeline.model_validate_json(json.dumps(content))
-    assert [s.reset_mode for s in pl2.nodes[0].sinks] == ["TRUNCATE", "DROP"]
+    assert [s.reset_mode for s in pl2.nodes[0].sinks] == ["TRUNCATE", None]
+    assert [s._get_reset_mode() for s in pl2.nodes[0].sinks] == ["TRUNCATE", "DROP"]
 
 
 @pytest.mark.parametrize("backend", ["POLARS", "PYSPARK"])
@@ -806,6 +856,7 @@ def test_validate_run_parameters(tmp_path):
     assert pl.validate_run_parameters(None, None) == ("INCREMENTAL", None)
     # Case-insensitive
     assert pl.validate_run_parameters("full", "drop") == ("FULL", "DROP")
+    assert pl.validate_run_parameters("full", "replace") == ("FULL", "REPLACE")
     assert pl.validate_run_parameters("reset", "") == ("RESET", None)
     assert pl.validate_run_parameters("reset", "DROP", node_names=["a"]) == (
         "RESET",

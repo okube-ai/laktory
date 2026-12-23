@@ -35,8 +35,31 @@ incrementally with a deprecation warning. `full_refresh` is removed in 0.15.0.
 
 | `reset_mode` | Effect |
 |---|---|
-| `DROP` (default) | drops the table; it's recreated on the next write |
+| `REPLACE` (default for Delta tables and views) | replaces the table with an empty one, keeping the table, its grants, tags, history and properties; the next write sets the schema. A view is kept, and the next write replaces its definition |
+| `DROP` (default for other sinks) | drops the table; it's recreated on the next write |
 | `TRUNCATE` | deletes all rows, keeping the table, its schema, location and grants |
+
+`REPLACE` is supported by Delta tables, with `CREATE OR REPLACE TABLE`:
+
+- Unlike `DROP`, the Unity Catalog table is kept (same table id), with its grants and tags set
+  outside Laktory, so what references it keeps working: data quality monitors, Delta Sharing,
+  `SNAPSHOT` Lakebase synced tables.
+- Streaming consumers of the table still need a full refresh, as with `DROP`: a replace gives the
+  Delta table a new id, which a stream can't resume from (`DIFFERENT_DELTA_TABLE_READ_BY_STREAMING_SOURCE`).
+  This includes downstream streaming nodes (a full refresh of the whole pipeline handles them)
+  and `TRIGGERED` / `CONTINUOUS` synced tables (run a full refresh of the synced table). To let
+  them follow a full refresh, use `TRUNCATE` when the schema doesn't change: rows are deleted
+  in the same Delta table, and a synced table syncs the deletes.
+- On a full refresh, the table is replaced with its current schema when it is reset, then again
+  with the schema of the data written, if it changed (e.g. a column added): a full refresh
+  handles schema changes, as with `DROP`.
+- The table properties, comment, partitioning and clustering of the table are kept.
+- As with `TRUNCATE`, the old data files are kept until `VACUUM` (history, time travel).
+
+`REPLACE` is also supported by views. A view holds no data: on a reset, it is kept as is, and
+the next write replaces its definition (`ALTER VIEW ... AS`), schema changes included. The view
+keeps its Unity Catalog table id, grants, tags, comment and properties. `DROP` drops the view, as
+before 0.14.0.
 
 `TRUNCATE` is supported by:
 
@@ -54,11 +77,12 @@ nodes:
 - name: gld_prices
   sinks:
   - table_name: gld_prices
-    reset_mode: TRUNCATE    # keep the table and its grants
+    reset_mode: DROP    # drop the table on a full refresh (before 0.14.0 default)
 ```
 
-- On other sinks (views, PARQUET / CSV / JSON / ... files, declarative pipelines), `TRUNCATE` is
-  rejected; passed as a run override, the sink falls back to `DROP` (logged).
+- On other sinks (PARQUET / CSV / JSON / ... files, declarative pipelines), `TRUNCATE` and
+  `REPLACE` are rejected (`TRUNCATE` also on views, `REPLACE` also on non-Delta tables); passed
+  as a run override, the sink falls back to `DROP` (logged).
 - To use the same value for many sinks, use a [variable](variables.md) (e.g.
   `reset_mode: ${vars.reset_mode}`).
 - To reset only part of a table, declare the rows the sink owns with `shared.where` (see
@@ -67,7 +91,7 @@ nodes:
 ## Overriding the Reset Mode
 
 Override `reset_mode` for a single run, e.g. to drop a table configured with `TRUNCATE` after a
-schema change:
+schema change, or a Delta table to start over without its history:
 
 | Where | How |
 |---|---|

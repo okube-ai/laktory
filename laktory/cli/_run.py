@@ -40,7 +40,7 @@ def run(
         str,
         typer.Option(
             "--reset-mode",
-            help="Override of the sinks reset mode ('DROP' or 'TRUNCATE'), with "
+            help="Override of the sinks reset mode ('DROP', 'TRUNCATE' or 'REPLACE'), with "
             "--refresh FULL or RESET (jobs only).",
         ),
     ] = None,
@@ -105,8 +105,8 @@ def run(
         What the run does: `INCREMENTAL`, `FULL` (reset, then reprocess all the data)
         or `RESET` (reset only, jobs only). Defaults to the job / pipeline default.
     reset_mode:
-        Override of the sinks reset mode (`DROP` or `TRUNCATE`), with `refresh` `FULL`
-        or `RESET` (jobs only).
+        Override of the sinks reset mode (`DROP`, `TRUNCATE` or `REPLACE`), with
+        `refresh` `FULL` or `RESET` (jobs only).
     param:
         Pipeline parameter value as `key=value` (`${params.key}`), set as a job
         parameter. Can be repeated (jobs only).
@@ -226,9 +226,10 @@ def _validate_run_options(
 
     if reset_mode:
         reset_mode = reset_mode.upper()
-        if reset_mode not in ["DROP", "TRUNCATE"]:
+        if reset_mode not in ["DROP", "TRUNCATE", "REPLACE"]:
             raise ValueError(
-                f"`--reset-mode` '{reset_mode}' is not supported. Use 'DROP' or 'TRUNCATE'."
+                f"`--reset-mode` '{reset_mode}' is not supported. Use 'DROP', 'TRUNCATE' "
+                "or 'REPLACE'."
             )
         if refresh not in ["FULL", "RESET"]:
             raise ValueError("`--reset-mode` requires `--refresh FULL` or `RESET`.")

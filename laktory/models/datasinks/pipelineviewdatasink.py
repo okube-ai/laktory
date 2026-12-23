@@ -59,7 +59,7 @@ class PipelineViewDataSink(BaseDataSink):
     # Reset                                                                   #
     # ----------------------------------------------------------------------- #
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(self, mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None):
         """
         Delete sink data and checkpoints
 

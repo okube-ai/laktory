@@ -49,7 +49,7 @@ laktory run --env dev --databricks-job job-pl-sales --param client=acme
 | Option | Description |
 |---|---|
 | `--refresh` | `INCREMENTAL`, `FULL` or `RESET` (see [Refresh and Reset](refresh.md)). Defaults to the job / pipeline default. `RESET` is not supported by declarative pipelines. |
-| `--reset-mode` | `DROP` or `TRUNCATE` override, with `--refresh FULL` or `RESET` (jobs only) |
+| `--reset-mode` | `DROP`, `TRUNCATE` or `REPLACE` override, with `--refresh FULL` or `RESET` (jobs only) |
 | `--param` | pipeline [parameter](variables.md#parameters) value as `key=value`, set as a job parameter. Can be repeated (jobs only) |
 | `--tasks` | comma-separated keys of the job tasks to run, e.g. `node-slv_prices` (jobs only) |
 | `--action` | what to do if the job / pipeline is already running: `WAIT`, `CANCEL` or `FAIL` |
