@@ -31,6 +31,8 @@ from laktory.typing import AnyFrame
 
 logger = get_logger(__name__)
 
+RESET_MODES = ["DROP", "TRUNCATE", "REPLACE"]
+
 
 def is_concurrent_commit_error(e: Exception) -> bool:
     """
@@ -188,12 +190,19 @@ class BaseDataSink(BaseModel, PipelineChild):
         None,
         description="Merge options to handle input DataFrames that are Change Data Capture (CDC). Only used when `MERGE` mode is selected.",
     )  # TODO: Review parameter name
-    reset_mode: Literal["DROP", "TRUNCATE"] = Field(
-        "DROP",
+    reset_mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = Field(
+        None,
         description="""
         Strategy used to reset this sink's data on a full refresh or a reset run.
 
-        - DROP: Drop the table (or delete the file/data) entirely, then recreate it on next write.
+        - REPLACE: Replace the table with an empty one (`CREATE OR REPLACE TABLE`), keeping
+          the Unity Catalog table, its grants, tags, history and properties, with the schema
+          of the data written next. Streaming consumers of the table still need a full
+          refresh (new Delta table id). On a view, keep the view (same table id, grants, tags,
+          comment and properties): the next write replaces its definition. Default for Delta
+          tables and views, not supported by other sinks nor with declarative orchestrators.
+        - DROP: Drop the table (or delete the file/data) entirely, then recreate it on next
+          write. Default for other sinks.
         - TRUNCATE: Remove all rows but keep the table/schema/location intact. Only supported
           by tables (not views) and DELTA file sinks, not with declarative orchestrators.
 
@@ -361,7 +370,7 @@ class BaseDataSink(BaseModel, PipelineChild):
     @model_validator(mode="after")
     def validate_reset_mode(self) -> Any:
         mode = self.reset_mode
-        if mode in self._supported_reset_modes:
+        if mode is None or mode in self._supported_reset_modes:
             return self
 
         if self._is_declarative:
@@ -391,21 +400,27 @@ class BaseDataSink(BaseModel, PipelineChild):
         return ["DROP", "TRUNCATE"]
 
     @property
+    def _default_reset_mode(self) -> str:
+        """`reset_mode` used when the sink does not set one"""
+        return "DROP"
+
+    @property
     def _reset_mode_label(self) -> str:
         return type(self).__name__
 
     def _get_reset_mode(self, mode: str | None = None) -> str:
         """
         `reset_mode` used to reset the sink: the run override `mode` if set, otherwise
-        `reset_mode`. An override the sink doesn't support falls back to `DROP`. The
+        `reset_mode`, otherwise the sink default (`REPLACE` for Delta tables, `DROP`
+        otherwise). An override the sink doesn't support falls back to `DROP`. The
         override is case-insensitive, as for a run.
         """
         if mode is not None:
             mode = mode.upper()
-            if mode not in ["DROP", "TRUNCATE"]:
+            if mode not in RESET_MODES:
                 raise ValueError(
-                    f"`reset_mode` override '{mode}' is not supported. Use 'DROP' or "
-                    "'TRUNCATE'."
+                    f"`reset_mode` override '{mode}' is not supported. Use one of "
+                    f"{RESET_MODES}."
                 )
             if mode not in self._supported_reset_modes:
                 logger.warning(
@@ -415,7 +430,9 @@ class BaseDataSink(BaseModel, PipelineChild):
                 return "DROP"
             return mode
 
-        return self.reset_mode
+        if self.reset_mode is not None:
+            return self.reset_mode
+        return self._default_reset_mode
 
     # ----------------------------------------------------------------------- #
     # Children                                                                #
@@ -1108,19 +1125,19 @@ class BaseDataSink(BaseModel, PipelineChild):
     def _reset_checkpoint(self):
         reset_checkpoint(self.checkpoint_path, self.dataframe_backend)
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(self, mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None):
         """
         Delete sink data and checkpoints
 
         Parameters
         ----------
         mode:
-            Optional override for `reset_mode` (`DROP` or `TRUNCATE`), taking precedence
-            over the resolved `self.reset_mode` value for this call only.
+            Optional override for `reset_mode` (`DROP`, `TRUNCATE` or `REPLACE`), taking
+            precedence over the resolved `self.reset_mode` value for this call only.
         """
         raise NotImplementedError()
 
-    def purge(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def purge(self, mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None):
         """
         Deprecated alias of `reset()`, removed in 0.15.0.
         """

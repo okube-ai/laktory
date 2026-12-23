@@ -124,7 +124,7 @@ full refresh of any writer: keep the default there.
 | Goal | Run |
 |---|---|
 | Reprocess one writer | `refresh=FULL` on its task (or node): deletes its rows, `reset_mode` doesn't apply |
-| Drop or empty the whole table | `refresh=RESET` with `reset_mode=DROP` or `TRUNCATE`, on any of its writers' tasks, then a normal run |
+| Drop or empty the whole table | `refresh=RESET` with `reset_mode=DROP`, `TRUNCATE` or `REPLACE`, on any of its writers' tasks, then a normal run |
 
 When the whole table is reset:
 

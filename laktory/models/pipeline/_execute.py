@@ -52,7 +52,8 @@ def normalize_run_parameters(
     refresh:
         `INCREMENTAL`, `FULL` or `RESET` (case-insensitive). Defaults to `INCREMENTAL`.
     reset_mode:
-        Optional `reset_mode` override (`DROP` or `TRUNCATE`, case-insensitive).
+        Optional `reset_mode` override (`DROP`, `TRUNCATE` or `REPLACE`,
+        case-insensitive).
 
     Returns
     -------
@@ -70,10 +71,10 @@ def normalize_run_parameters(
         return refresh, None
 
     reset_mode = reset_mode.upper()
-    if reset_mode not in ["DROP", "TRUNCATE"]:
+    if reset_mode not in ["DROP", "TRUNCATE", "REPLACE"]:
         raise ValueError(
-            f"`reset_mode` override '{reset_mode}' is not supported. Use 'DROP' or "
-            "'TRUNCATE'."
+            f"`reset_mode` override '{reset_mode}' is not supported. Use 'DROP', "
+            "'TRUNCATE' or 'REPLACE'."
         )
     if refresh == "INCREMENTAL":
         raise ValueError(
@@ -117,7 +118,7 @@ def _execute():
     parser.add_argument(
         "--reset_mode",
         type=str,
-        help="Override of sinks reset mode (DROP or TRUNCATE)",
+        help="Override of sinks reset mode (DROP, TRUNCATE or REPLACE)",
         default=None,
         required=False,
     )

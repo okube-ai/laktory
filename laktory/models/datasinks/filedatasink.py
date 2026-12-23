@@ -371,15 +371,15 @@ class FileDataSink(BaseDataSink):
                 f"{self.path} where {predicate}"
             )
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(self, mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None):
         """
         Delete sink data and checkpoints
 
         Parameters
         ----------
         mode:
-            Optional override for `reset_mode` (`DROP` or `TRUNCATE`), taking precedence
-            over the resolved `self.reset_mode` value for this call only.
+            Optional override for `reset_mode` (`DROP`, `TRUNCATE` or `REPLACE`), taking
+            precedence over the resolved `self.reset_mode` value for this call only.
         """
         deletes_writer_rows = self._deletes_writer_rows(mode)
         reset_mode = None if deletes_writer_rows else self._get_reset_mode(mode)

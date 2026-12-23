@@ -655,7 +655,7 @@ class PipelineNode(BaseModel, PipelineChild):
 
     def reset(
         self,
-        mode: Literal["DROP", "TRUNCATE"] | None = None,
+        mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
     ):
         """
         Delete sinks data and checkpoints.
@@ -663,8 +663,8 @@ class PipelineNode(BaseModel, PipelineChild):
         Parameters
         ----------
         mode:
-            Optional override for sinks `reset_mode` (`DROP` or `TRUNCATE`,
-            case-insensitive).
+            Optional override for sinks `reset_mode` (`DROP`, `TRUNCATE` or
+            `REPLACE`, case-insensitive).
         """
         _, mode = normalize_run_parameters("RESET", mode)
 
@@ -678,7 +678,7 @@ class PipelineNode(BaseModel, PipelineChild):
 
     def purge(
         self,
-        mode: Literal["DROP", "TRUNCATE"] | None = None,
+        mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
     ):
         """
         Deprecated alias of `reset()`, removed in 0.15.0.
@@ -722,7 +722,7 @@ class PipelineNode(BaseModel, PipelineChild):
         refresh: Literal["INCREMENTAL", "FULL", "RESET"] = "INCREMENTAL",
         named_dfs: dict[str, AnyFrame] = None,
         update_tables_metadata: bool = True,
-        reset_mode: Literal["DROP", "TRUNCATE"] | None = None,
+        reset_mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
         full_refresh: bool | None = None,
     ) -> AnyFrame | None:
         """
