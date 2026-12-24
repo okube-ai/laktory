@@ -10,8 +10,8 @@ import laktory as lk
 
 stack_filepath = "../stack.yaml"
 
-# Laktory root on DBFS, required to read checkpoints
-lk.settings.runtime_root = "/laktory/"
+# TODO: set runtime_root to match your stack's volume path, e.g.:
+# lk.settings.runtime_root = "/Volumes/<catalog>/default/laktory/runtime/"
 
 # Get Remote Spark Session
 # TODO: use your own profile

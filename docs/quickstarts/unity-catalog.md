@@ -57,27 +57,21 @@ resource_options:
   provider: ${resources.databricks.dev}
 ```
 
-### Set Environment Variables
-In this setup, more environment variables are required to deploy resources to both the Databricks account and workspace.
+### Configure
 
-For the workspace provider:
+**Workspace provider**: credentials are resolved automatically from `~/.databrickscfg` (run `databricks auth login` once). No credentials needed in `stack.yaml`.
 
-- `DATABRICKS_HOST_DEV`: The URL of your Databricks development workspace
-- `DATABRICKS_TOKEN_DEV`: A valid workspace [token](https://docs.databricks.com/en/dev-tools/auth/pat.html)
-
-For the account provider:
+**Account provider**: account-level operations require a service principal. Set the following environment variables:
 
 - `DATABRICKS_ACCOUNT_ID`: The Databricks account ID
-- `AZURE_TENANT_ID`: You Azure tenant ID
-- `AZURE_CLIENT_ID`: The ID of the Azure Service Principal, which must be added as a Databricks account administrator
+- `AZURE_TENANT_ID`: Your Azure tenant ID
+- `AZURE_CLIENT_ID`: The ID of the Azure Service Principal (must be a Databricks account administrator)
 - `AZURE_CLIENT_SECRET`: The client secret of the Azure Service Principal
 
-This setup is specific to Azure, but other authentication methods are available [here](https://docs.databricks.com/en/dev-tools/auth/oauth-m2m.html)
-
+This setup is specific to Azure. Other authentication methods are available [here](https://docs.databricks.com/en/dev-tools/auth/oauth-m2m.html).
 
 ### Deploy Stack
-Once your environment variables are set, you are ready to deploy the stack. If you're using Terraform, first run the 
-initialization command:
+Once configured, you are ready to deploy the stack. If you're using Terraform, first run the initialization command:
 
 ```cmd
 laktory init --env dev
