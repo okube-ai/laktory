@@ -76,7 +76,7 @@ The okube-growth CLAUDE.md has a reciprocal instruction allowing it to write int
 
 ## Git policy
 
-**Never run `git commit`, `git push`, or any git write operation** - make file edits locally and let the user decide when to commit and push.
+Git write operations (`git commit`, `git push`, branch creation, PRs) are allowed, but always confirm with the user before executing them.
 
 ## Additional Documentation
 

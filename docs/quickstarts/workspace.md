@@ -24,15 +24,18 @@ After running the command, the following structure will be generated:
 The files in the `resources` directory are referenced in the `stack.yaml` file and declare various resources to be 
 deployed. Each file specifies one or more resources.
 
-### Set Environment Variables
-Before deployment, ensure the following environment variables are properly set, as referenced in the `stack.yaml` file:
+### Configure
 
-- `DATABRICKS_HOST`: The URL of your Databricks workspace
-- `DATABRICKS_TOKEN`: A valid Databricks [personal access token](https://docs.databricks.com/en/dev-tools/auth/pat.html)
+Authenticate with your Databricks workspace using the CLI (if not already done):
+
+```cmd
+databricks auth login
+```
+
+This creates a profile in `~/.databrickscfg` that the stack picks up automatically — no credentials needed in `stack.yaml`.
 
 ### Deploy Stack
-Once the environment variables are set, you’re ready to deploy the stack. If you're using Terraform, initialize your 
-environment first:
+Once authenticated, you’re ready to deploy the stack. If you’re using Terraform, initialize your environment first:
 
 ```cmd
 laktory init --env dev

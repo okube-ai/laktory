@@ -27,7 +27,7 @@ After running the quickstart command, the following structure is created:
 ├── read_env.sh
 ├── requirements.txt
 ├── resources
-│   ├── dbfsfiles.yaml
+│   ├── volume.yaml
 │   ├── job-hello.yaml
 │   ├── notebooks.yaml
 │   ├── pl-stocks-ldp.yaml
@@ -54,17 +54,23 @@ with custom, productizable and testable data transformations. See [PythonPackage
 for more information.
 
 #### Data Directory
-For the pipeline to run, a sample `stock_prices.json` data file is provided and will be uploaded to DBFS as declared in 
-`resources/dbfsfiles.yaml`.
+For the pipeline to run, a sample `stock_prices.json` data file is provided and will be uploaded to a Unity Catalog Volume as declared in 
+`resources/volume.yaml`.
 
 #### Scripts Directory
 The `debug_pl.py` script can be used to locally (from your IDE) develop, debug and execute the `pl-stocks-job` pipeline.
 
-### Set Environment Variables
-Before deployment, ensure the following environment variables are properly set, as referenced in the `stack.yaml` file:
+### Configure
 
-- `DATABRICKS_HOST`: The URL of your Databricks workspace
-- `DATABRICKS_TOKEN`: A valid Databricks [personal access token](https://docs.databricks.com/en/dev-tools/auth/pat.html)
+Open `stack.yaml` and set the `catalog` variable to your Unity Catalog catalog name for each environment.
+
+Authenticate with your Databricks workspace using the CLI (if not already done):
+
+```cmd
+databricks auth login
+```
+
+This creates a profile in `~/.databrickscfg` that the stack picks up automatically — no credentials needed in `stack.yaml`.
 
 ### Deploy Stack
 Now you are ready to deploy your stack. If you're using Terraform, start by initializing the environment:
