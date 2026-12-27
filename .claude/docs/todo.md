@@ -241,6 +241,15 @@ never worse than DROP (streaming consumers need a full refresh with both) and ke
 object. Documented: streaming consumers need a full refresh; `reset_mode: TRUNCATE` for
 stable-schema tables feeding streams / synced tables. Gate amended accordingly.
 
+**Design change (2026-12-27, fourth review of #732):** the reset first replaced the table with its
+current schema, then the write replaced it again if the data schema differed, guarded by state
+checks (empty table, `DESCRIBE HISTORY`). Each review found a gap in those guards (pre-created
+tables, shared writers, `TRUNCATE` overrides, external `CREATE OR REPLACE`). Back to the original
+design: on a full refresh, `PipelineNode.execute()` resets the sinks after the transformer and
+expectations, with the data (`sink.reset(df=...)`), so the table is replaced once with the data
+schema (Spark analysis only, no compute). A RESET run replaces with the current schema; a later
+schema change needs a full refresh. Bonus: a node failing before its write keeps its table.
+
 **Views (2026-12-23): `REPLACE` also supported and default for views.** Probed on UC:
 `CREATE OR REPLACE VIEW` keeps the table id, grants, tags and comment but drops properties;
 `ALTER VIEW ... AS` keeps all of them (schema change included), while `DROP` loses everything.

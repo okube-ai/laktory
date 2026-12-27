@@ -50,19 +50,18 @@ incrementally with a deprecation warning. `full_refresh` is removed in 0.15.0.
   and `TRIGGERED` / `CONTINUOUS` synced tables (run a full refresh of the synced table). To let
   them follow a full refresh, use `TRUNCATE` when the schema doesn't change: rows are deleted
   in the same Delta table, and a synced table syncs the deletes.
-- On a full refresh, the table is replaced with its current schema when it is reset, then again
-  with the schema of the data written, if it changed (e.g. a column added): a full refresh
-  handles schema changes, as with `DROP`. This also applies to a normal run after a `RESET`
-  run (e.g. another job run). The schema comes from the data, as with `DROP`: columns the data
-  doesn't have (e.g. added to a table created outside Laktory) are removed. The column order
-  doesn't count as a change.
-- The table is replaced again only while it is empty and nothing was written or deleted since
-  the replace: once a writer has written, the table is no longer replaced, so the rows of other
-  writers of a shared table are kept. An empty table created outside Laktory, or emptied by a
-  `TRUNCATE` reset, is not replaced on a normal run.
+- On a full refresh, the table is reset once the data to write is defined (not computed), with
+  the schema of that data: a full refresh handles schema changes (e.g. a column added or with a
+  new type), as with `DROP`. The schema comes from the data, as with `DROP`: columns the data
+  doesn't have (e.g. added to a table created outside Laktory) are removed. If the node fails
+  before writing (e.g. in its transformer), the table is not reset and keeps its rows.
+- A `RESET` run (or `reset()`) has no data: the table is replaced with its current schema. A
+  later normal run with a new schema fails as on any table: use a full refresh to change the
+  schema.
 - The table properties, comment, partitioning, clustering, `CHECK` constraints, `NOT NULL`
   columns, column comments and column defaults are kept. A `CHECK` constraint on a column
-  that is no longer in the table is dropped (logged).
+  that is no longer in the table, or has a new type, is dropped (logged), as is the default of a
+  column with a new type.
 - Not kept: `PRIMARY KEY` and `FOREIGN KEY` constraints (Databricks drops them on any
   `CREATE OR REPLACE TABLE`; add them back after the full refresh), and the definition of
   identity and generated columns, which become plain columns (logged). Use `TRUNCATE` to keep

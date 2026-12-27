@@ -14,6 +14,7 @@ from laktory.models.datasinks.basedatasink import BaseDataSink
 from laktory.models.datasinks.basedatasink import retry_on_concurrent_commit
 from laktory.models.datasinks.tabledatasinkmetadata import TableDataSinkMetadata
 from laktory.models.datasources.tabledatasource import TableDataSource
+from laktory.typing import AnyFrame
 
 logger = get_logger(__name__)
 
@@ -31,19 +32,6 @@ _REPLACE_SKIPPED_PROPERTIES = (
     "spark.sql.statistics.",
     "databricks.internal.",
 )
-
-
-# Delta operations that write or delete data
-_DATA_OPERATIONS = {
-    "WRITE",
-    "STREAMING UPDATE",
-    "DELETE",
-    "UPDATE",
-    "MERGE",
-    "TRUNCATE",
-    "COPY INTO",
-    "RESTORE",
-}
 
 
 def _missing_columns(expr: str, names: list[str]) -> list[str]:
@@ -200,9 +188,6 @@ class TableDataSink(BaseDataSink):
             return False
 
         if self.exists():
-            if df is not None and self._replaces_empty_table:
-                self._update_backend_from_df(df)
-                self._replace_schema(df)
             logger.info("Table exists. Skipping.")
             return False
 
@@ -366,7 +351,11 @@ class TableDataSink(BaseDataSink):
             self.table_type == "TABLE" and (self.format or "DELTA").upper() == "DELTA"
         )
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None):
+    def reset(
+        self,
+        mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
+        df: AnyFrame | None = None,
+    ):
         """
         Delete sink data and checkpoints
 
@@ -375,7 +364,13 @@ class TableDataSink(BaseDataSink):
         mode:
             Optional override for `reset_mode` (`DROP`, `TRUNCATE` or `REPLACE`), taking
             precedence over the resolved `self.reset_mode` value for this call only.
+        df:
+            Data to be written after the reset (full refresh). With `REPLACE`, the table is
+            replaced with its schema (e.g. a column added). Without it, the table keeps
+            its current schema.
         """
+        if df is not None:
+            self._update_backend_from_df(df)
 
         if self.dataframe_backend == DataFrameBackends.PYSPARK:
             from laktory import get_spark_session
@@ -416,12 +411,10 @@ class TableDataSink(BaseDataSink):
             elif reset_mode == "REPLACE":
                 if self.exists():
                     logger.info(f"Replacing table {self.full_name} with an empty table")
-                    # Same schema: the next write replaces it again if its schema differs
-                    # (`create()`), as long as the table is empty.
                     # Writers of a shared target may replace it concurrently (`reset_mode`
                     # override of a `refresh="RESET"` run): a replace can be retried.
                     retry_on_concurrent_commit(
-                        lambda: self._replace_table(spark.table(self.full_name).schema),
+                        lambda: self._replace_table(self._replace_schema(df)),
                         label=self.full_name,
                     )
 
@@ -454,6 +447,8 @@ class TableDataSink(BaseDataSink):
     def _replace_table(self, schema) -> None:
         """
         Replace the table with an empty Delta table of `schema` (`CREATE OR REPLACE TABLE`).
+        `schema` is the current one (reset without data) or the schema of the data written
+        next (full refresh).
         Unlike a `DROP`, the table object is kept, with its grants, tags and history (on
         Unity Catalog, its id). The Delta table id changes: streaming consumers of the table
         need a full refresh, as with `DROP`. Old data files are
@@ -484,13 +479,27 @@ class TableDataSink(BaseDataSink):
         # (`writeTo().createOrReplace()`), the Delta table builder keeps nullability.
         # Column comments and defaults of the current table are kept too, also when the
         # schema changes (the schema of the data has its own metadata).
+        # A column whose type changed is handled as a new column: its default and the
+        # `CHECK` constraints using it may not apply to the new type.
         current = {f.name.lower(): f for f in spark.table(self.full_name).schema.fields}
+        retyped = sorted(
+            f.name
+            for f in schema.fields
+            if f.name.lower() in current
+            and current[f.name.lower()].dataType != f.dataType
+        )
+        kept = [n for n in names if n not in retyped]
 
         def _field(f):
             cur = current.get(f.name.lower())
+            metadata = dict(f.metadata)
+            if f.name in retyped:
+                metadata.pop("CURRENT_DEFAULT", None)
+                if "comment" in cur.metadata:
+                    metadata["comment"] = cur.metadata["comment"]
+                return StructField(f.name, f.dataType, f.nullable, metadata)
             if cur is None:
                 return f
-            metadata = dict(f.metadata)
             for k in ("comment", "CURRENT_DEFAULT"):
                 if k in cur.metadata:
                     metadata[k] = cur.metadata[k]
@@ -507,12 +516,12 @@ class TableDataSink(BaseDataSink):
             if k.startswith(_REPLACE_SKIPPED_PROPERTIES):
                 continue
             if k.startswith("delta.constraints."):
-                missing = _missing_columns(v, names)
+                missing = _missing_columns(v, kept)
                 if missing:
                     logger.warning(
                         f"CHECK constraint '{k.removeprefix('delta.constraints.')}' "
                         f"({v}) of {self.full_name} is dropped: columns {missing} are "
-                        "no longer in the table."
+                        "no longer in the table or have a new type."
                     )
                     continue
             builder = builder.property(k, v)
@@ -537,16 +546,6 @@ class TableDataSink(BaseDataSink):
                     f"SET DEFAULT {default}"
                 )
 
-    @property
-    def _replaces_empty_table(self) -> bool:
-        """`True` if an existing empty table is replaced when the data written has a new
-        schema (see `_replace_schema`)."""
-        return (
-            self.table_type == "TABLE"
-            and "REPLACE" in self._supported_reset_modes
-            and self._get_reset_mode() != "TRUNCATE"
-        )
-
     def _show_create_table(self) -> str | None:
         """`SHOW CREATE TABLE` statement, `None` where not supported (e.g. Delta OSS)"""
         from laktory import get_spark_session
@@ -560,61 +559,22 @@ class TableDataSink(BaseDataSink):
         except Exception:
             return None
 
-    def _created_by_replace(self) -> bool:
-        """`True` if the latest create of the table is a replace (e.g. a `REPLACE` reset),
-        not a `CREATE TABLE`, with no data commit since (e.g. a `TRUNCATE` reset, which
-        keeps the Delta table id). Commits are scanned from the latest one; metadata
-        commits (properties, constraints, clustering, column defaults) are skipped."""
+    def _replace_schema(self, df):
+        """Schema of the table replacing the current one: the schema of the data to be
+        written if any (merge target schema for merge sinks), else the current one."""
         from laktory import get_spark_session
 
-        history = get_spark_session().sql(f"DESCRIBE HISTORY {self.full_name} LIMIT 20")
-        for row in history.select("operation").collect():
-            op = (row[0] or "").upper()
-            if "REPLACE TABLE" in op:
-                return True
-            if op.startswith("CREATE") or op in _DATA_OPERATIONS:
-                return False
-        return False
-
-    def _replace_schema(self, df) -> None:
-        """
-        Replace an empty table if the schema of the data to write differs from the
-        table's, e.g. a column added or with a new type: after a `REPLACE` reset, a full
-        refresh (or a normal run after a `RESET` run, in any process) then works with a
-        new schema, as with `DROP`. Only while the table is empty (once a writer of a
-        shared table wrote its rows, a replace would delete them) and was last created by a
-        replace (a table pre-created outside Laktory is kept).
-        """
-        from laktory import get_spark_session
-
-        spark = get_spark_session()
-
-        if self.merge_cdc_options is not None:
-            native_df = df.to_native()
-            self.merge_cdc_options._source_schema = native_df.schema
-            schema = self.merge_cdc_options._target_schema(native_df)
-        else:
-            schema = self._get_create_schema(df)
+        schema = None
+        if df is not None:
+            if self.merge_cdc_options is not None:
+                native_df = df.to_native()
+                self.merge_cdc_options._source_schema = native_df.schema
+                schema = self.merge_cdc_options._target_schema(native_df)
+            else:
+                schema = self._get_create_schema(df)
         if schema is None:
-            return
-
-        def _fields(s):
-            # Columns are written by name: their order doesn't matter
-            return {f.name.lower(): f.dataType for f in s.fields}
-
-        current = spark.table(self.full_name).schema
-        if _fields(schema) == _fields(current):
-            return
-
-        detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first().asDict()
-        if detail.get("format", "delta").lower() != "delta" or detail.get("numFiles"):
-            return
-        if not self._created_by_replace():
-            # e.g. pre-created (empty) outside Laktory, with columns the data doesn't have
-            return
-
-        logger.info(f"Replacing empty table {self.full_name} with the new schema")
-        self._replace_table(schema)
+            schema = get_spark_session().table(self.full_name).schema
+        return schema
 
     # ----------------------------------------------------------------------- #
     # Source                                                                  #

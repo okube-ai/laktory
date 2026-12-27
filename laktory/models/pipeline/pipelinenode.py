@@ -667,12 +667,22 @@ class PipelineNode(BaseModel, PipelineChild):
             `REPLACE`, case-insensitive).
         """
         _, mode = normalize_run_parameters("RESET", mode)
+        self._reset_sinks(mode)
 
+    def _reset_sinks(self, mode, with_data: bool = False) -> None:
+        """
+        Reset the sinks. With `with_data` (full refresh), each sink gets the data it is
+        about to write: a sink that keeps its table (`REPLACE`) replaces it with the
+        schema of that data.
+        """
         logger.info(f"Resetting pipeline node {self.name}")
 
         if self.has_sinks:
             for s in self.sinks:
-                s.reset(mode=mode)
+                df = None
+                if with_data:
+                    df = self._quarantine_df if s.is_quarantine else self._output_df
+                s.reset(mode=mode, df=df)
                 if mode is not None and s.shared is not None:
                     self._reset_other_writers_checkpoints(s)
 
@@ -793,10 +803,6 @@ class PipelineNode(BaseModel, PipelineChild):
             write_sinks = False
             refresh = "INCREMENTAL"
 
-        # Refresh
-        if refresh == "FULL":
-            self.reset(mode=reset_mode)
-
         # Read all declared sources into named_dfs with "sources." prefix
         if named_dfs is None:
             named_dfs = {}
@@ -852,6 +858,12 @@ class PipelineNode(BaseModel, PipelineChild):
         self._output_df = self._stage_df
         self._quarantine_df = None
         self.check_expectations()
+
+        # Full refresh: reset once the data is defined (not computed), before writing:
+        # a table kept by the reset (`REPLACE`) gets the schema of the data.
+        if refresh == "FULL":
+            _, mode = normalize_run_parameters("RESET", reset_mode)
+            self._reset_sinks(mode, with_data=True)
 
         # Output and Quarantine to Sinks
         if write_sinks and self.sinks:

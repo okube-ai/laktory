@@ -1125,7 +1125,11 @@ class BaseDataSink(BaseModel, PipelineChild):
     def _reset_checkpoint(self):
         reset_checkpoint(self.checkpoint_path, self.dataframe_backend)
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None):
+    def reset(
+        self,
+        mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
+        df: AnyFrame | None = None,
+    ):
         """
         Delete sink data and checkpoints
 
@@ -1134,6 +1138,9 @@ class BaseDataSink(BaseModel, PipelineChild):
         mode:
             Optional override for `reset_mode` (`DROP`, `TRUNCATE` or `REPLACE`), taking
             precedence over the resolved `self.reset_mode` value for this call only.
+        df:
+            Data to be written after the reset (full refresh). Used by sinks that keep
+            the target on reset (`REPLACE`) to replace it with the data schema.
         """
         raise NotImplementedError()
 

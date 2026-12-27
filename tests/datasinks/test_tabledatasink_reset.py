@@ -590,18 +590,14 @@ def test_full_refresh_replace_schema_change(tmp_path):
     assert _history(full_name)[:2] == ["WRITE", "CREATE OR REPLACE TABLE"]
     assert len(_history(full_name)) == n + 2
 
-    # New schema (column added, type changed): replaced again with the new schema
+    # New schema (column added, type changed): replaced once, with the new schema
     _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1, _idx").execute(
         refresh="full"
     )
     df = spark.table(full_name)
     assert df.count() == 3
     assert dict(df.dtypes) == {"id": "string", "x1": "string", "_idx": "bigint"}
-    assert _history(full_name)[:3] == [
-        "WRITE",
-        "CREATE OR REPLACE TABLE",
-        "CREATE OR REPLACE TABLE",
-    ]
+    assert _history(full_name)[:3] == ["WRITE", "CREATE OR REPLACE TABLE", "WRITE"]
     assert _detail(full_name)["properties"]["team"] == "data"
 
     # Incremental run after: no replace
@@ -790,10 +786,9 @@ def test_reset_replace_shared_then_normal_run(tmp_path):
     assert {r[0]: r[1] for r in rows} == {"pl.a": 3, "pl.b": 3}
 
 
-def test_reset_then_run_new_pipeline_schema_change(tmp_path):
-    """A `RESET` run, then a normal run with a type change from another pipeline object
-    (e.g. another job run or Airflow task): the empty table is replaced with the new
-    schema."""
+def test_reset_then_run_schema_change(tmp_path):
+    """A `RESET` run has no data: the table keeps its schema, and a normal run with a type
+    change fails as on any table (a schema change needs a full refresh)."""
     spark = get_spark_session()
     table = "reset_replace_new_process"
     full_name = f"default.{table}"
@@ -803,16 +798,16 @@ def test_reset_then_run_new_pipeline_schema_change(tmp_path):
     _replace_pipeline(table, path, "id, x1").execute()
     _replace_pipeline(table, path, "id, x1").execute(refresh="RESET")
     assert spark.table(full_name).count() == 0
+    assert dict(spark.table(full_name).dtypes) == {"id": "string", "x1": "bigint"}
 
-    _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1").execute()
-    df = spark.table(full_name)
-    assert df.count() == 3
-    assert dict(df.dtypes) == {"id": "string", "x1": "string"}
-
-    # Not empty: not replaced (rows kept), the write fails as with any type change
     with pytest.raises(Exception):
-        _replace_pipeline(table, path, "id, CAST(x1 AS DOUBLE) AS x1").execute()
-    assert spark.table(full_name).count() == 3
+        _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1").execute()
+    assert _history(full_name)[0] == "CREATE OR REPLACE TABLE"
+
+    _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1").execute(
+        refresh="FULL"
+    )
+    assert dict(spark.table(full_name).dtypes) == {"id": "string", "x1": "string"}
 
 
 def test_full_refresh_replace_drops_constraint_on_removed_column(tmp_path):
@@ -877,27 +872,6 @@ def test_reset_replace_warns_generated_columns(monkeypatch, caplog):
     assert "TRUNCATE" in caplog.text
 
 
-def test_write_pre_created_empty_table_not_replaced(tmp_path):
-    """An empty table pre-created outside Laktory (`CREATE TABLE`) with columns the data
-    doesn't have is written as is, not replaced."""
-    spark = get_spark_session()
-    table = "reset_replace_pre_created"
-    full_name = f"default.{table}"
-    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
-    path = (tmp_path / "t").as_posix()
-    spark.sql(
-        f"CREATE TABLE {full_name} (id STRING, x1 BIGINT, audit STRING) "
-        f"USING DELTA LOCATION '{path}'"
-    )
-
-    _replace_pipeline(table, path, "id, x1").execute()
-
-    df = spark.table(full_name)
-    assert df.columns == ["id", "x1", "audit"]
-    assert df.count() == 3
-    assert "CREATE OR REPLACE TABLE" not in _history(full_name)
-
-
 def test_write_column_order_not_replaced(tmp_path):
     """After a `REPLACE` reset, data with the same columns in another order is appended:
     the table is not replaced (which would change its Delta id)."""
@@ -915,31 +889,6 @@ def test_write_column_order_not_replaced(tmp_path):
     assert spark.table(full_name).count() == 3
     assert _history(full_name)[0] == "WRITE"
     assert len(_history(full_name)) == n + 1
-
-
-def test_truncate_override_then_schema_change_not_replaced(tmp_path):
-    """A `TRUNCATE` reset (override of the `REPLACE` default) keeps the Delta table id: a
-    later run with a new schema doesn't replace the table, even though it is empty and was
-    created by an earlier replace."""
-    spark = get_spark_session()
-    table = "reset_replace_truncate_override"
-    full_name = f"default.{table}"
-    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
-    path = (tmp_path / "t").as_posix()
-
-    _replace_pipeline(table, path, "id, x1").execute()
-    _replace_pipeline(table, path, "id, x1").execute(refresh="RESET")
-    _replace_pipeline(table, path, "id, x1").execute()
-    _replace_pipeline(table, path, "id, x1").execute(
-        refresh="RESET", reset_mode="TRUNCATE"
-    )
-    assert spark.table(full_name).count() == 0
-    n = len(_history(full_name))
-
-    with pytest.raises(Exception):
-        _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1").execute()
-    assert _history(full_name)[0] != "CREATE OR REPLACE TABLE"
-    assert len(_history(full_name)) == n
 
 
 def test_full_refresh_schema_change_keeps_column_metadata(tmp_path):
@@ -992,3 +941,53 @@ def test_full_refresh_keeps_struct_field_constraint(tmp_path):
     assert spark.table(full_name).count() == 3
     # Stored by Spark as `address . zip IS NOT NULL`
     assert "delta.constraints.zip" in _detail(full_name)["properties"]
+
+
+def test_full_refresh_type_change_drops_column_constraint_and_default(tmp_path):
+    """A column whose type changes is handled as a new column: its `CHECK` constraints
+    and default are not copied (they may not apply to the new type), its comment is."""
+    spark = get_spark_session()
+    table = "reset_replace_retyped"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1, _idx").execute()
+    spark.sql(
+        f"ALTER TABLE {full_name} SET TBLPROPERTIES "
+        "('delta.feature.allowColumnDefaults' = 'supported')"
+    )
+    spark.sql(f"ALTER TABLE {full_name} ADD CONSTRAINT x1_min CHECK (x1 > -1000)")
+    spark.sql(f"ALTER TABLE {full_name} ADD CONSTRAINT idx_pos CHECK (_idx >= 0)")
+    spark.sql(f"ALTER TABLE {full_name} ALTER COLUMN x1 SET DEFAULT 0")
+    spark.sql(f"ALTER TABLE {full_name} ALTER COLUMN x1 COMMENT 'x one'")
+    spark.sql(f"ALTER TABLE {full_name} ALTER COLUMN _idx SET DEFAULT 0")
+
+    select = "id, array(x1) AS x1, _idx"
+    _replace_pipeline(table, path, select).execute(refresh="full")
+    _replace_pipeline(table, path, select).execute()
+
+    props = _detail(full_name)["properties"]
+    fields = {f.name: f for f in spark.table(full_name).schema.fields}
+    assert spark.table(full_name).count() == 6
+    assert "delta.constraints.x1_min" not in props
+    assert props["delta.constraints.idx_pos"] == "_idx >= 0"
+    assert "CURRENT_DEFAULT" not in fields["x1"].metadata
+    assert fields["x1"].metadata.get("comment") == "x one"
+    assert fields["_idx"].metadata.get("CURRENT_DEFAULT") == "0"
+
+
+def test_full_refresh_failure_keeps_table(tmp_path):
+    """A full refresh resets the table once the data is defined: if the transformer
+    fails, the table and its rows are kept."""
+    spark = get_spark_session()
+    table = "reset_replace_failure"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1").execute()
+    with pytest.raises(Exception):
+        _replace_pipeline(table, path, "id, missing_column").execute(refresh="full")
+    assert spark.table(full_name).count() == 3
+    assert "CREATE OR REPLACE TABLE" not in _history(full_name)
