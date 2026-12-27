@@ -875,3 +875,120 @@ def test_reset_replace_warns_generated_columns(monkeypatch, caplog):
         sink.reset()
     assert "['sk']" in caplog.text
     assert "TRUNCATE" in caplog.text
+
+
+def test_write_pre_created_empty_table_not_replaced(tmp_path):
+    """An empty table pre-created outside Laktory (`CREATE TABLE`) with columns the data
+    doesn't have is written as is, not replaced."""
+    spark = get_spark_session()
+    table = "reset_replace_pre_created"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+    spark.sql(
+        f"CREATE TABLE {full_name} (id STRING, x1 BIGINT, audit STRING) "
+        f"USING DELTA LOCATION '{path}'"
+    )
+
+    _replace_pipeline(table, path, "id, x1").execute()
+
+    df = spark.table(full_name)
+    assert df.columns == ["id", "x1", "audit"]
+    assert df.count() == 3
+    assert "CREATE OR REPLACE TABLE" not in _history(full_name)
+
+
+def test_write_column_order_not_replaced(tmp_path):
+    """After a `REPLACE` reset, data with the same columns in another order is appended:
+    the table is not replaced (which would change its Delta id)."""
+    spark = get_spark_session()
+    table = "reset_replace_order"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1").execute()
+    _replace_pipeline(table, path, "id, x1").execute(refresh="RESET")
+    n = len(_history(full_name))
+
+    _replace_pipeline(table, path, "x1, id").execute()
+    assert spark.table(full_name).count() == 3
+    assert _history(full_name)[0] == "WRITE"
+    assert len(_history(full_name)) == n + 1
+
+
+def test_truncate_override_then_schema_change_not_replaced(tmp_path):
+    """A `TRUNCATE` reset (override of the `REPLACE` default) keeps the Delta table id: a
+    later run with a new schema doesn't replace the table, even though it is empty and was
+    created by an earlier replace."""
+    spark = get_spark_session()
+    table = "reset_replace_truncate_override"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1").execute()
+    _replace_pipeline(table, path, "id, x1").execute(refresh="RESET")
+    _replace_pipeline(table, path, "id, x1").execute()
+    _replace_pipeline(table, path, "id, x1").execute(
+        refresh="RESET", reset_mode="TRUNCATE"
+    )
+    assert spark.table(full_name).count() == 0
+    n = len(_history(full_name))
+
+    with pytest.raises(Exception):
+        _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1").execute()
+    assert _history(full_name)[0] != "CREATE OR REPLACE TABLE"
+    assert len(_history(full_name)) == n
+
+
+def test_full_refresh_schema_change_keeps_column_metadata(tmp_path):
+    """A full refresh with a new schema keeps the column comments and defaults of the
+    current table (the data has none)."""
+    spark = get_spark_session()
+    table = "reset_replace_schema_metadata"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1").execute()
+    spark.sql(
+        f"ALTER TABLE {full_name} SET TBLPROPERTIES "
+        "('delta.feature.allowColumnDefaults' = 'supported')"
+    )
+    spark.sql(f"ALTER TABLE {full_name} ALTER COLUMN id COMMENT 'the id'")
+    spark.sql(f"ALTER TABLE {full_name} ALTER COLUMN x1 SET DEFAULT 0")
+
+    _replace_pipeline(table, path, "id, x1, _idx").execute(refresh="full")
+
+    fields = {f.name: f for f in spark.table(full_name).schema.fields}
+    assert spark.table(full_name).count() == 3
+    assert "_idx" in fields
+    assert fields["id"].metadata.get("comment") == "the id"
+    assert fields["x1"].metadata.get("CURRENT_DEFAULT") == "0"
+
+
+def test_full_refresh_keeps_struct_field_constraint(tmp_path):
+    """A `CHECK` constraint on a struct field references the struct column, which is
+    still in the schema: the constraint is kept."""
+    from laktory.models.datasinks.tabledatasink import _missing_columns
+
+    assert _missing_columns("address.zip IS NOT NULL", ["id", "address"]) == []
+    assert _missing_columns("address.zip IS NOT NULL", ["id"]) == ["address"]
+
+    spark = get_spark_session()
+    table = "reset_replace_struct_constraint"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+    select = "id, named_struct('zip', CAST(_idx AS STRING)) AS address"
+
+    _replace_pipeline(table, path, select).execute()
+    spark.sql(
+        f"ALTER TABLE {full_name} ADD CONSTRAINT zip CHECK (address.zip IS NOT NULL)"
+    )
+    _replace_pipeline(table, path, select).execute(refresh="full")
+
+    assert spark.table(full_name).count() == 3
+    # Stored by Spark as `address . zip IS NOT NULL`
+    assert "delta.constraints.zip" in _detail(full_name)["properties"]
