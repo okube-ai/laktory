@@ -39,6 +39,24 @@ incrementally with a deprecation warning. `full_refresh` is removed in 0.15.0.
 | `DROP` (default for other sinks) | drops the table; it's recreated on the next write |
 | `TRUNCATE` | deletes all rows, keeping the table, its schema, location and grants |
 
+What each mode keeps of a table, besides its rows (all deleted):
+
+| | `REPLACE` | `TRUNCATE` | `DROP` |
+|---|---|---|---|
+| Unity Catalog table: id, grants and tags, so data quality monitors, Delta Sharing and `SNAPSHOT` synced tables keep working | kept | kept | dropped |
+| Table properties, comment, partitioning, clustering | kept | kept | dropped |
+| Column comments, defaults, `NOT NULL` and `CHECK` constraints | kept, except on removed or retyped columns | kept | dropped |
+| `PRIMARY KEY` and `FOREIGN KEY` constraints | dropped | kept | dropped |
+| Identity and generated columns | become plain columns | kept | dropped |
+| History and time travel | kept | kept | dropped |
+| Schema change on a full refresh | yes | no: the write fails | yes |
+| Delta table id, read by streaming readers and `TRIGGERED` / `CONTINUOUS` synced tables | new: they need a full refresh | kept: synced tables sync the deletes; streaming readers fail on the deletes, or with `skipChangeCommits` read the rewritten rows as new rows | new: they need a full refresh |
+| Views | kept, the next write replaces the definition | not supported | dropped, recreated by the next write |
+| Supported by | Delta tables and views | tables and Delta files | all sinks |
+
+"Dropped" applies to what was set outside Laktory: the metadata declared on the sink
+(`metadata`) is applied again after the write with any mode.
+
 `REPLACE` is supported by Delta tables, with `CREATE OR REPLACE TABLE`:
 
 - Unlike `DROP`, the Unity Catalog table is kept (same table id), with its grants and tags set
@@ -47,9 +65,11 @@ incrementally with a deprecation warning. `full_refresh` is removed in 0.15.0.
 - Streaming consumers of the table still need a full refresh, as with `DROP`: a replace gives the
   Delta table a new id, which a stream can't resume from (`DIFFERENT_DELTA_TABLE_READ_BY_STREAMING_SOURCE`).
   This includes downstream streaming nodes (a full refresh of the whole pipeline handles them)
-  and `TRIGGERED` / `CONTINUOUS` synced tables (run a full refresh of the synced table). To let
-  them follow a full refresh, use `TRUNCATE` when the schema doesn't change: rows are deleted
-  in the same Delta table, and a synced table syncs the deletes.
+  and `TRIGGERED` / `CONTINUOUS` synced tables (run a full refresh of the synced table). For
+  synced tables, use `TRUNCATE` when the schema doesn't change: rows are deleted in the same
+  Delta table, and the synced table syncs the deletes. A streaming reader fails on these deletes
+  (`DELTA_SOURCE_IGNORE_DELETE`); with `skipChangeCommits`, it keeps running and reads the
+  rewritten rows as new rows.
 - On a full refresh, the table is reset once the data to write is defined (not computed), with
   the schema of that data: a full refresh handles schema changes (e.g. a column added or with a
   new type), as with `DROP`. The schema comes from the data, as with `DROP`: columns the data
