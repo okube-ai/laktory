@@ -14,10 +14,10 @@ resources:
   databricks_warehouses: !use resources/warehouses.yaml
 
   # Databricks Provider Configuration
+  # Credentials are resolved automatically from ~/.databrickscfg (run `databricks auth login` once)
+  # or from DATABRICKS_HOST / DATABRICKS_TOKEN environment variables for CI/CD.
   providers:
-    databricks:
-      host: ${vars.DATABRICKS_HOST}
-      token: ${vars.DATABRICKS_TOKEN}
+    databricks: {}
 
 # Environment Specific Settings
 environments:

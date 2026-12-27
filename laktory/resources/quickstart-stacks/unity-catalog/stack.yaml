@@ -37,10 +37,10 @@ resources:
     # Workspace Providers
     # Required for the deployment of catalogs to bind a catalog to a specific
     # workspace, even if catalogs may be shared across all workspaces.
+    # Credentials are resolved from ~/.databrickscfg (run `databricks auth login` once)
+    # or set profile explicitly if using a non-default profile.
     databricks.dev:
       alias: dev
-      host: ${vars.DATABRICKS_HOST}
-      token: ${vars.DATABRICKS_TOKEN}
 
 variables:
   workspace_id_dev: 2211091707396001  # TODO: CUSTOMIZE WITH YOUR WORKSPACE ID

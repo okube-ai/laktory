@@ -35,9 +35,9 @@ def test_read(monkeypatch, template, env, tmp_path):
     )
 
     # AI agent files should be present for every template
-    assert (
-        tmp_path / "AGENTS_LAKTORY.md"
-    ).exists(), "AGENTS_LAKTORY.md missing after quickstart"
+    assert (tmp_path / "AGENTS_LAKTORY.md").exists(), (
+        "AGENTS_LAKTORY.md missing after quickstart"
+    )
     assert (tmp_path / "AGENTS.md").exists(), "AGENTS.md missing after quickstart"
     assert (tmp_path / ".mcp.json").exists(), ".mcp.json missing after quickstart"
 
@@ -55,7 +55,7 @@ def test_read(monkeypatch, template, env, tmp_path):
     assert stack.iac_backend == "terraform"
     if template == "workflows":
         target = [
-            "databricks_dbfsfiles",
+            "databricks_volumes",
             "databricks_jobs",
             "databricks_pythonpackages",
             "databricks_workspacetrees",

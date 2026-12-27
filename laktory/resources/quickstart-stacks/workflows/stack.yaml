@@ -1,11 +1,14 @@
 name: workflows
 description: Lakehouse - Workflows
 
+settings:
+  runtime_root: /Volumes/${vars.catalog}/default/laktory/runtime/
+
 # List of Resources to deploy
 resources:
 
-  # DBFS Files: Stock prices data json file
-  databricks_dbfsfiles: !use resources/dbfsfiles.yaml
+  # UC Volume: data landing zone and pipeline runtime root
+  databricks_volumes: !use resources/volume.yaml
 
   # Python package (lake)
   databricks_pythonpackages: !use resources/pythonpackages.yaml
@@ -28,10 +31,10 @@ resources:
     pl-stocks-ldp: !use resources/pl-stocks-ldp.yaml
 
   # Databricks Provider Configuration
+  # Credentials are resolved automatically from ~/.databrickscfg (run `databricks auth login` once)
+  # or from DATABRICKS_HOST / DATABRICKS_TOKEN environment variables for CI/CD.
   providers:
-    databricks:
-      host: ${vars.DATABRICKS_HOST}
-      token: ${vars.DATABRICKS_TOKEN}
+    databricks: {}
 
   variables:
     wheel_filepath: /Workspace${vars.workspace_root}wheels/lake-0.0.1-py3-none-any.whl
@@ -43,8 +46,10 @@ environments:
     variables:
       env: dev
       is_dev: true
+      catalog: dev  # TODO: replace with your Unity Catalog catalog name
 
   prd:
     variables:
       env: prd
       is_dev: false
+      catalog: prd  # TODO: replace with your Unity Catalog catalog name
