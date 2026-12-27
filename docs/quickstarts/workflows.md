@@ -27,7 +27,7 @@ After running the quickstart command, the following structure is created:
 ├── read_env.sh
 ├── requirements.txt
 ├── resources
-│   ├── dbfsfiles.yaml
+│   ├── volume.yaml
 │   ├── job-hello.yaml
 │   ├── notebooks.yaml
 │   ├── pl-stocks-ldp.yaml
@@ -54,17 +54,23 @@ with custom, productizable and testable data transformations. See [PythonPackage
 for more information.
 
 #### Data Directory
-For the pipeline to run, a sample `stock_prices.json` data file is provided and will be uploaded to DBFS as declared in 
-`resources/dbfsfiles.yaml`.
+For the pipeline to run, a sample `stock_prices.json` data file is provided and will be uploaded to a Unity Catalog Volume as declared in 
+`resources/volume.yaml`.
 
 #### Scripts Directory
 The `debug_pl.py` script can be used to locally (from your IDE) develop, debug and execute the `pl-stocks-job` pipeline.
 
-### Set Environment Variables
-Before deployment, ensure the following environment variables are properly set, as referenced in the `stack.yaml` file:
+### Configure
 
-- `DATABRICKS_HOST`: The URL of your Databricks workspace
-- `DATABRICKS_TOKEN`: A valid Databricks [personal access token](https://docs.databricks.com/en/dev-tools/auth/pat.html)
+Open `stack.yaml` and set the `catalog` variable to your Unity Catalog catalog name for each environment.
+
+Authenticate with your Databricks workspace using the CLI (if not already done):
+
+```cmd
+databricks auth login
+```
+
+This creates a profile in `~/.databrickscfg` that the stack picks up automatically — no credentials needed in `stack.yaml`.
 
 ### Deploy Stack
 Now you are ready to deploy your stack. If you're using Terraform, start by initializing the environment:
@@ -84,39 +90,29 @@ Terraform. Once the plan is generated, simply confirm by typing "yes" to proceed
 <div class="code-output">
 ```cmd
 (laktory) osoucy@countach workflows % laktory deploy --env dev
-databricks_dbfs_file.dbfs-file-stock-prices: Refreshing state... [id=/Workspace/.laktory/data/stock_prices/stock_prices.json]
-databricks_notebook.notebook-job-laktory-pl: Refreshing state... [id=/.laktory/jobs/job_laktory_pl.py]
-databricks_workspace_file.workspace-file-laktory-pipelines-pl-stocks-spark-dlt-json: Refreshing state... [id=/.laktory/pipelines/pl-stocks-spark-dlt.json]
-databricks_workspace_file.workspace-file-laktory-pipelines-pl-stocks-sql-json: Refreshing state... [id=/.laktory/pipelines/pl-stocks-sql.json]
-databricks_notebook.notebook-dlt-laktory-pl: Refreshing state... [id=/.laktory/dlt/dlt_laktory_pl.py]
-databricks_notebook.notebook-job-hello: Refreshing state... [id=/.laktory/jobs/job_hello.py]
-databricks_pipeline.pl-stocks-spark-dlt: Refreshing state... [id=dc28dbfb-0407-42fa-979f-94e17fa1fd30]
+databricks_volume.volume-laktory: Refreshing state... [id=dev.default.laktory]
+databricks_workspace_file.workspace-file-laktory-notebooks-laktory-ldp-py: Refreshing state... [id=/.laktory/workflows/notebooks/laktory_ldp.py]
+databricks_workspace_file.workspace-file-laktory-notebooks-job-hello-py: Refreshing state... [id=/.laktory/workflows/notebooks/job_hello.py]
 databricks_job.job-hello: Refreshing state... [id=808120666287598]
-databricks_job.pipeline-databricks-job-job-pl-stock-sql: Refreshing state... [id=210130692451027]
-databricks_permissions.permissions-job-hello: Refreshing state... [id=/jobs/808120666287598]
-databricks_permissions.permissions-workspace-file-laktory-pipelines-pl-stocks-spark-dlt-json: Refreshing state... [id=/files/4435054900343469]
-databricks_permissions.permissions-workspace-file-laktory-pipelines-pl-stocks-sql-json: Refreshing state... [id=/files/4435054900343468]
-
-Note: Objects have changed outside of Terraform
+databricks_job.pipeline-lakeflow-job-pl-stocks-job: Refreshing state... [id=210130692451027]
+databricks_pipeline.pl-stocks-ldp: Refreshing state... [id=dc28dbfb-0407-42fa-979f-94e17fa1fd30]
 
 Terraform used the selected providers to generate the following execution plan. Resource actions are indicated with the following symbols:
   + create
--/+ destroy and then create replacement
 
 Terraform will perform the following actions:
 
-  # databricks_dbfs_file.dbfs-file-stock-prices will be created
-  + resource "databricks_dbfs_file" "dbfs-file-stock-prices" {
-      + dbfs_path = (known after apply)
-      + file_size = (known after apply)
-      + id        = (known after apply)
-      + md5       = "different"
-      + path      = "/Workspace/.laktory/data/stock_prices/stock_prices.json"
-      + source    = "./data/stock_prices.json"
+  # databricks_volume.volume-laktory will be created
+  + resource "databricks_volume" "volume-laktory" {
+      + catalog_name = "dev"
+      + schema_name  = "default"
+      + name         = "laktory"
+      + volume_type  = "MANAGED"
+      + id           = (known after apply)
     }
     [...]
 
-Plan: 12 to add, 0 to change, 1 to destroy.
+Plan: 12 to add, 0 to change, 0 to destroy.
 
 Do you want to perform these actions?
   Terraform will perform the actions described above.

@@ -1,0 +1,9 @@
+volume-laktory:
+  catalog_name: ${vars.catalog}
+  schema_name: default
+  name: laktory
+  # MANAGED: stored in the metastore's default storage location (no external storage config required)
+  volume_type: MANAGED
+  files:
+  - source: ./data/stock_prices.json
+    dirpath: data/stock_prices/

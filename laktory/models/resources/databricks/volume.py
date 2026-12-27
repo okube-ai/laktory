@@ -167,7 +167,9 @@ class Volume(UnityCatalogMixin, TagsMixin, AccessRequestDestinationsMixin, Volum
         for f in self.files or []:
             if f.path_ is None and not (f.dirpath or "").startswith(self.path):
                 dirpath = (f.dirpath or "").lstrip("/")
-                f.dirpath = (PurePosixPath(self.path) / dirpath).as_posix()
+                f = f.model_copy(
+                    update={"dirpath": (PurePosixPath(self.path) / dirpath).as_posix()}
+                )
             resources += [f]
 
         return resources

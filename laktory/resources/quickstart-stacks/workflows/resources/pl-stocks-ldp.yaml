@@ -15,7 +15,7 @@ orchestrator:
   type: LAKEFLOW_DECLARATIVE_PIPELINE
   development: ${vars.is_dev}
   serverless: true
-  catalog: dev
+  catalog: ${vars.catalog}
   schema: default
   libraries:
   - notebook:
@@ -27,7 +27,7 @@ nodes:
 # Bronze Table
 - name: brz_stock_prices
   sources:
-  - path: dbfs:/laktory/data/stock_prices/
+  - path: /Volumes/${vars.catalog}/default/laktory/data/stock_prices/
     as_stream: true
     format: JSONL
     infer_schema: true
