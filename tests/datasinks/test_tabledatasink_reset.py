@@ -919,7 +919,8 @@ def test_full_refresh_schema_change_keeps_column_metadata(tmp_path):
 
 def test_full_refresh_keeps_struct_field_constraint(tmp_path):
     """A `CHECK` constraint on a struct field references the struct column, which is
-    still in the schema: the constraint is kept."""
+    still in the schema: the constraint is kept, also when the struct field has a
+    comment (the column type is unchanged), and so is the comment."""
     from laktory.models.datasinks.tabledatasink import _missing_columns
 
     assert _missing_columns("address.zip IS NOT NULL", ["id", "address"]) == []
@@ -936,11 +937,14 @@ def test_full_refresh_keeps_struct_field_constraint(tmp_path):
     spark.sql(
         f"ALTER TABLE {full_name} ADD CONSTRAINT zip CHECK (address.zip IS NOT NULL)"
     )
+    spark.sql(f"ALTER TABLE {full_name} ALTER COLUMN address.zip COMMENT 'zip code'")
     _replace_pipeline(table, path, select).execute(refresh="full")
 
     assert spark.table(full_name).count() == 3
     # Stored by Spark as `address . zip IS NOT NULL`
     assert "delta.constraints.zip" in _detail(full_name)["properties"]
+    address = spark.table(full_name).schema["address"].dataType
+    assert address["zip"].metadata.get("comment") == "zip code"
 
 
 def test_full_refresh_type_change_drops_column_constraint_and_default(tmp_path):

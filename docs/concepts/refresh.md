@@ -7,7 +7,7 @@ does, `reset_mode` how sinks are reset.
 | `refresh` | What the run does |
 |---|---|
 | `INCREMENTAL` (default) | writes the sinks according to their `mode` (`APPEND` adds rows, `OVERWRITE` replaces them); streaming sources resume from their checkpoint |
-| `FULL` | resets the sinks of the selected nodes, then runs: all the data is reprocessed |
+| `FULL` | resets the sinks of the selected nodes, then runs: all the data is reprocessed. A node resets its sinks once its data is defined (sources read, transformer and expectations applied), right before writing |
 | `RESET` | only resets the sinks of the selected nodes, without reading or writing data |
 
 `RESET` resets both the data and the checkpoints of the sinks. It differs from the Databricks
@@ -53,8 +53,11 @@ incrementally with a deprecation warning. `full_refresh` is removed in 0.15.0.
 - On a full refresh, the table is reset once the data to write is defined (not computed), with
   the schema of that data: a full refresh handles schema changes (e.g. a column added or with a
   new type), as with `DROP`. The schema comes from the data, as with `DROP`: columns the data
-  doesn't have (e.g. added to a table created outside Laktory) are removed. If the node fails
-  before writing (e.g. in its transformer), the table is not reset and keeps its rows.
+  doesn't have (e.g. added to a table created outside Laktory) are removed. A node that fails
+  before its sinks are reset (e.g. a missing column, or a `FAIL` expectation on batch data)
+  keeps its tables and their rows. Errors raised while the data is computed (e.g. an invalid
+  cast, a failing UDF, or a `FAIL` expectation on streaming data) happen during the write,
+  after the reset: the sink is left reset, as with any reset mode.
 - A `RESET` run (or `reset()`) has no data: the table is replaced with its current schema. A
   later normal run with a new schema fails as on any table: use a full refresh to change the
   schema.

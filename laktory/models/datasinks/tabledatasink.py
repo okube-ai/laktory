@@ -49,6 +49,25 @@ def _missing_columns(expr: str, names: list[str]) -> list[str]:
     return sorted(c for c in cols if c.lower() not in lower)
 
 
+def _plain_type(dtype):
+    """Spark data type without nested field metadata (e.g. comments) and nullability,
+    to compare column types"""
+    from pyspark.sql.types import ArrayType
+    from pyspark.sql.types import MapType
+    from pyspark.sql.types import StructField
+    from pyspark.sql.types import StructType
+
+    if isinstance(dtype, StructType):
+        return StructType(
+            [StructField(f.name.lower(), _plain_type(f.dataType)) for f in dtype.fields]
+        )
+    if isinstance(dtype, ArrayType):
+        return ArrayType(_plain_type(dtype.elementType))
+    if isinstance(dtype, MapType):
+        return MapType(_plain_type(dtype.keyType), _plain_type(dtype.valueType))
+    return dtype
+
+
 def _generated_columns(ddl: str | None) -> list[str]:
     """Identity and generated columns declared in a `SHOW CREATE TABLE` statement"""
     if not ddl:
@@ -480,13 +499,15 @@ class TableDataSink(BaseDataSink):
         # Column comments and defaults of the current table are kept too, also when the
         # schema changes (the schema of the data has its own metadata).
         # A column whose type changed is handled as a new column: its default and the
-        # `CHECK` constraints using it may not apply to the new type.
+        # `CHECK` constraints using it may not apply to the new type. Types are compared
+        # without nested field comments and nullability; an unchanged type is taken from
+        # the current table, which keeps its nested field comments.
         current = {f.name.lower(): f for f in spark.table(self.full_name).schema.fields}
         retyped = sorted(
             f.name
             for f in schema.fields
             if f.name.lower() in current
-            and current[f.name.lower()].dataType != f.dataType
+            and _plain_type(current[f.name.lower()].dataType) != _plain_type(f.dataType)
         )
         kept = [n for n in names if n not in retyped]
 
@@ -504,7 +525,7 @@ class TableDataSink(BaseDataSink):
                 if k in cur.metadata:
                     metadata[k] = cur.metadata[k]
             return StructField(
-                f.name, f.dataType, f.nullable and cur.nullable, metadata
+                f.name, cur.dataType, f.nullable and cur.nullable, metadata
             )
 
         schema = StructType([_field(f) for f in schema.fields])
