@@ -28,6 +28,7 @@ from laktory.models.datasinks.sharedoptions import DataSinkSharedOptions
 from laktory.models.pipelinechild import PipelineChild
 from laktory.models.readerwritermethod import ReaderWriterMethod
 from laktory.typing import AnyFrame
+from laktory.typing import _is_placeholder
 
 logger = get_logger(__name__)
 
@@ -371,6 +372,10 @@ class BaseDataSink(BaseModel, PipelineChild):
     def validate_reset_mode(self) -> Any:
         mode = self.reset_mode
         if mode is None or mode in self._supported_reset_modes:
+            return self
+
+        if _is_placeholder(mode):
+            # `${vars.x}`: validated again once the variable is injected
             return self
 
         if self._is_declarative:

@@ -528,7 +528,12 @@ Why not fixed now: unrelated to the dependency baseline of #728.
 Suggested fix: `engine.String`, an explicit error for unsupported types (or map `INTEGER`,
 `DOUBLE`, `STRING`, ... too), and re-enable the `CAST` tests.
 
-## A26 — `reset_mode: ${vars.x}` rejected at validation
+## A26 — `reset_mode: ${vars.x}` rejected at validation (done)
+
+Fixed 2026-12-28: `BaseDataSink.validate_reset_mode` skips a `${...}` placeholder; injection
+assigns the resolved value, which runs the validator again (an unsupported or unknown resolved
+mode is still rejected). Regression test: `test_reset_mode_variable` (standalone sink and the
+documented pipeline `reset_mode: ${vars.reset_mode}`). Original report below.
 
 Found 2026-12-23 by the second review of #732 (pre-existing on main, with `TRUNCATE`).
 `BaseDataSink.validate_reset_mode` compares the raw value with the supported modes before
