@@ -271,6 +271,41 @@ def test_reset_mode_truncate_rejected_on_unsupported_sink(tmp_path):
         )
 
 
+def test_reset_mode_variable(tmp_path):
+    """`reset_mode: ${vars.x}` is validated once the variable is injected (A26)"""
+    sink = models.FileDataSink(
+        path=str(tmp_path / "sink/"), format="DELTA", reset_mode="${vars.rm}"
+    )
+    assert sink.reset_mode == "${vars.rm}"
+    assert sink.inject_vars(vars={"rm": "TRUNCATE"}).reset_mode == "TRUNCATE"
+    with pytest.raises(ValueError, match="is not supported by FileDataSink"):
+        sink.inject_vars(vars={"rm": "REPLACE"})
+    with pytest.raises(ValueError):
+        sink.inject_vars(vars={"rm": "BAD"})
+
+    # Documented use: a variable shared by the sinks of a pipeline
+    pl = models.Pipeline(
+        name="pl",
+        variables={"reset_mode": "TRUNCATE"},
+        nodes=[
+            {
+                "name": "node0",
+                "sources": [{"format": "PARQUET", "path": str(tmp_path / "src/")}],
+                "sinks": [
+                    {
+                        "schema_name": "default",
+                        "table_name": "t",
+                        "reset_mode": "${vars.reset_mode}",
+                    },
+                ],
+            }
+        ],
+    )
+    sink = pl.inject_vars().nodes[0].sinks[0]
+    assert sink.reset_mode == "TRUNCATE"
+    assert sink._get_reset_mode() == "TRUNCATE"
+
+
 @pytest.mark.parametrize(
     "cls,kwargs",
     [
