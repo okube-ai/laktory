@@ -13,6 +13,7 @@ from laktory.models.datasinks.basedatasink import POLARS_DELTA_MODES
 from laktory.models.datasinks.basedatasink import BaseDataSink
 from laktory.models.datasinks.basedatasink import retry_on_concurrent_commit
 from laktory.models.datasources.filedatasource import FileDataSource
+from laktory.typing import AnyFrame
 
 SUPPORTED_FORMATS = {
     DataFrameBackends.PYSPARK: [
@@ -371,15 +372,21 @@ class FileDataSink(BaseDataSink):
                 f"{self.path} where {predicate}"
             )
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(
+        self,
+        mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
+        df: AnyFrame | None = None,
+    ):
         """
         Delete sink data and checkpoints
 
         Parameters
         ----------
         mode:
-            Optional override for `reset_mode` (`DROP` or `TRUNCATE`), taking precedence
-            over the resolved `self.reset_mode` value for this call only.
+            Optional override for `reset_mode` (`DROP`, `TRUNCATE` or `REPLACE`), taking
+            precedence over the resolved `self.reset_mode` value for this call only.
+        df:
+            Data to be written after the reset. Not used.
         """
         deletes_writer_rows = self._deletes_writer_rows(mode)
         reset_mode = None if deletes_writer_rows else self._get_reset_mode(mode)

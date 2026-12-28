@@ -54,7 +54,7 @@ def test_full_refresh(backend, tmp_path):
 
 
 def test_refresh_reset(tmp_path):
-    """`refresh='RESET'` only resets the sinks, without reading or writing data"""
+    """`refresh='RESET_ONLY'` only resets the sinks, without reading or writing data"""
     df0 = get_df0("POLARS")
     sink_path = str(tmp_path / "sink")
     node = models.PipelineNode(
@@ -66,13 +66,13 @@ def test_refresh_reset(tmp_path):
     assert node.primary_sink.read().collect().shape[0] == 3
 
     node._output_df = None
-    assert node.execute(refresh="reset") is None
+    assert node.execute(refresh="reset_only") is None
     assert not Path(sink_path).exists()
     assert node.output_df is None
 
     # Override: TRUNCATE keeps the table
     node.execute()
-    node.execute(refresh="RESET", reset_mode="TRUNCATE")
+    node.execute(refresh="RESET_ONLY", reset_mode="TRUNCATE")
     assert Path(sink_path).exists()
     assert node.primary_sink.read().collect().shape[0] == 0
 

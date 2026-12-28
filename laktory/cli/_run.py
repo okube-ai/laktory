@@ -7,6 +7,7 @@ from laktory.cli.app import app
 from laktory.dispatcher.databricksjobrunner import DatabricksJobRunner
 from laktory.dispatcher.databrickspipelinerunner import DatabricksPipelineRunner
 from laktory.dispatcher.dispatcher import Dispatcher
+from laktory.models.pipeline._execute import normalize_refresh
 from laktory.models.pipeline.pipeline import RESERVED_PARAMETER_NAMES
 
 
@@ -32,7 +33,7 @@ def run(
         typer.Option(
             "--refresh",
             help="What the run does: 'INCREMENTAL', 'FULL' (reset, then reprocess all the "
-            "data) or 'RESET' (reset only, jobs only). Defaults to the job / pipeline "
+            "data) or 'RESET_ONLY' (reset only, jobs only). Defaults to the job / pipeline "
             "default (incremental).",
         ),
     ] = None,
@@ -40,8 +41,8 @@ def run(
         str,
         typer.Option(
             "--reset-mode",
-            help="Override of the sinks reset mode ('DROP' or 'TRUNCATE'), with "
-            "--refresh FULL or RESET (jobs only).",
+            help="Override of the sinks reset mode ('DROP', 'TRUNCATE' or 'REPLACE'), with "
+            "--refresh FULL or RESET_ONLY (jobs only).",
         ),
     ] = None,
     param: Annotated[
@@ -103,10 +104,10 @@ def run(
         Action to take for currently running job or pipline.
     refresh:
         What the run does: `INCREMENTAL`, `FULL` (reset, then reprocess all the data)
-        or `RESET` (reset only, jobs only). Defaults to the job / pipeline default.
+        or `RESET_ONLY` (reset only, jobs only). Defaults to the job / pipeline default.
     reset_mode:
-        Override of the sinks reset mode (`DROP` or `TRUNCATE`), with `refresh` `FULL`
-        or `RESET` (jobs only).
+        Override of the sinks reset mode (`DROP`, `TRUNCATE` or `REPLACE`), with
+        `refresh` `FULL` or `RESET_ONLY` (jobs only).
     param:
         Pipeline parameter value as `key=value` (`${params.key}`), set as a job
         parameter. Can be repeated (jobs only).
@@ -131,7 +132,7 @@ def run(
     laktory run --env dev --databricks-pipeline pl-stock-prices --refresh FULL --action CANCEL
     laktory run --env dev --databricks-job my-job --var profile=MY_PROFILE
     laktory run --env dev --databricks-job my-job --refresh FULL --tasks node-slv_prices
-    laktory run --env dev --databricks-job my-job --refresh RESET --reset-mode DROP
+    laktory run --env dev --databricks-job my-job --refresh RESET_ONLY --reset-mode DROP
     laktory run --env dev --databricks-job pl-sales --param client=acme
     ```
 
@@ -217,29 +218,27 @@ def _validate_run_options(
 ) -> tuple[str | None, str | None, list[str] | None]:
     """Validate and normalize the run options before starting anything."""
     if refresh:
-        refresh = refresh.upper()
-        if refresh not in ["INCREMENTAL", "FULL", "RESET"]:
-            raise ValueError(
-                f"`--refresh` '{refresh}' is not supported. Use 'INCREMENTAL', 'FULL' or "
-                "'RESET'."
-            )
+        refresh = normalize_refresh(refresh, label="`--refresh`")
 
     if reset_mode:
         reset_mode = reset_mode.upper()
-        if reset_mode not in ["DROP", "TRUNCATE"]:
+        if reset_mode not in ["DROP", "TRUNCATE", "REPLACE"]:
             raise ValueError(
-                f"`--reset-mode` '{reset_mode}' is not supported. Use 'DROP' or 'TRUNCATE'."
+                f"`--reset-mode` '{reset_mode}' is not supported. Use 'DROP', 'TRUNCATE' "
+                "or 'REPLACE'."
             )
-        if refresh not in ["FULL", "RESET"]:
-            raise ValueError("`--reset-mode` requires `--refresh FULL` or `RESET`.")
+        if refresh not in ["FULL", "RESET_ONLY"]:
+            raise ValueError(
+                "`--reset-mode` requires `--refresh FULL` or `RESET_ONLY`."
+            )
 
     task_keys = [t.strip() for t in (tasks or "").split(",") if t.strip()] or None
 
     if not is_job:
         # Declarative pipelines: the engine resets the tables
         unsupported = []
-        if refresh == "RESET":
-            unsupported += ["`--refresh RESET`"]
+        if refresh == "RESET_ONLY":
+            unsupported += ["`--refresh RESET_ONLY`"]
         if reset_mode:
             unsupported += ["`--reset-mode`"]
         if task_keys:

@@ -291,18 +291,21 @@ class DataSinkMergeCDCOptions(BaseModel, PipelineChild):
 
         return new_expr
 
-    def _init_target(self, source):
+    def _target_schema(self, source):
+        """Schema of the merge target table for a `source` DataFrame"""
         import pyspark.sql.types as T
 
-        spark = source.sparkSession
-        logger.info(f"Merge target not found. Creating empty table at {self.target_id}")
         schema = source.select(self.primary_keys + self.update_columns).schema
         if self.scd_type == 2:
             schema.add(T.StructField(self.hash_cols, T.StringType(), True))
             schema.add(T.StructField(self.start_at, self.index_type, True))
             schema.add(T.StructField(self.end_at, self.index_type, True))
+        return schema
 
-        df = spark.createDataFrame(data=[], schema=schema)
+    def _init_target(self, source):
+        spark = source.sparkSession
+        logger.info(f"Merge target not found. Creating empty table at {self.target_id}")
+        df = spark.createDataFrame(data=[], schema=self._target_schema(source))
 
         writer = df.write.format("delta").mode("OVERWRITE")
         # if self.sink.cluster_by:

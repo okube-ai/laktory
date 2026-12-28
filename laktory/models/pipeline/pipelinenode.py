@@ -655,7 +655,7 @@ class PipelineNode(BaseModel, PipelineChild):
 
     def reset(
         self,
-        mode: Literal["DROP", "TRUNCATE"] | None = None,
+        mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
     ):
         """
         Delete sinks data and checkpoints.
@@ -663,22 +663,32 @@ class PipelineNode(BaseModel, PipelineChild):
         Parameters
         ----------
         mode:
-            Optional override for sinks `reset_mode` (`DROP` or `TRUNCATE`,
-            case-insensitive).
+            Optional override for sinks `reset_mode` (`DROP`, `TRUNCATE` or
+            `REPLACE`, case-insensitive).
         """
-        _, mode = normalize_run_parameters("RESET", mode)
+        _, mode = normalize_run_parameters("RESET_ONLY", mode)
+        self._reset_sinks(mode)
 
+    def _reset_sinks(self, mode, with_data: bool = False) -> None:
+        """
+        Reset the sinks. With `with_data` (full refresh), each sink gets the data it is
+        about to write: a sink that keeps its table (`REPLACE`) replaces it with the
+        schema of that data.
+        """
         logger.info(f"Resetting pipeline node {self.name}")
 
         if self.has_sinks:
             for s in self.sinks:
-                s.reset(mode=mode)
+                df = None
+                if with_data:
+                    df = self._quarantine_df if s.is_quarantine else self._output_df
+                s.reset(mode=mode, df=df)
                 if mode is not None and s.shared is not None:
                     self._reset_other_writers_checkpoints(s)
 
     def purge(
         self,
-        mode: Literal["DROP", "TRUNCATE"] | None = None,
+        mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
     ):
         """
         Deprecated alias of `reset()`, removed in 0.15.0.
@@ -719,10 +729,10 @@ class PipelineNode(BaseModel, PipelineChild):
         self,
         apply_transformer: bool = True,
         write_sinks: bool = True,
-        refresh: Literal["INCREMENTAL", "FULL", "RESET"] = "INCREMENTAL",
+        refresh: Literal["INCREMENTAL", "FULL", "RESET_ONLY"] = "INCREMENTAL",
         named_dfs: dict[str, AnyFrame] = None,
         update_tables_metadata: bool = True,
-        reset_mode: Literal["DROP", "TRUNCATE"] | None = None,
+        reset_mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
         full_refresh: bool | None = None,
     ) -> AnyFrame | None:
         """
@@ -741,14 +751,14 @@ class PipelineNode(BaseModel, PipelineChild):
             Flag to include writing sink in the execution
         refresh:
             What the run does: `INCREMENTAL` (default), `FULL` (reset the sinks, then
-            reprocess all the data) or `RESET` (only reset the sinks, without reading or
+            reprocess all the data) or `RESET_ONLY` (only reset the sinks, without reading or
             writing data). See `Pipeline.execute()`.
         named_dfs:
             Named DataFrame passed to transformer nodes
         update_tables_metadata:
             Update tables metadata
         reset_mode:
-            Optional override for sinks `reset_mode` with `refresh` `FULL` or `RESET`.
+            Optional override for sinks `reset_mode` with `refresh` `FULL` or `RESET_ONLY`.
         full_refresh:
             Replaced by `refresh` in 0.13.0: `True` raises an error (use
             `refresh='FULL'`), `False` runs incrementally with a deprecation warning.
@@ -757,7 +767,7 @@ class PipelineNode(BaseModel, PipelineChild):
         Returns
         -------
         :
-            output DataFrame, `None` with `refresh='RESET'`
+            output DataFrame, `None` with `refresh='RESET_ONLY'`
         """
         logger.info(f"Executing pipeline node {self.name}")
 
@@ -771,7 +781,7 @@ class PipelineNode(BaseModel, PipelineChild):
         else:
             refresh, reset_mode = normalize_run_parameters(refresh, reset_mode)
 
-        if refresh == "RESET":
+        if refresh == "RESET_ONLY":
             self.reset(mode=reset_mode)
             return None
 
@@ -792,10 +802,6 @@ class PipelineNode(BaseModel, PipelineChild):
             )
             write_sinks = False
             refresh = "INCREMENTAL"
-
-        # Refresh
-        if refresh == "FULL":
-            self.reset(mode=reset_mode)
 
         # Read all declared sources into named_dfs with "sources." prefix
         if named_dfs is None:
@@ -852,6 +858,12 @@ class PipelineNode(BaseModel, PipelineChild):
         self._output_df = self._stage_df
         self._quarantine_df = None
         self.check_expectations()
+
+        # Full refresh: reset once the data is defined (not computed), before writing:
+        # a table kept by the reset (`REPLACE`) gets the schema of the data.
+        if refresh == "FULL":
+            _, mode = normalize_run_parameters("RESET_ONLY", reset_mode)
+            self._reset_sinks(mode, with_data=True)
 
         # Output and Quarantine to Sinks
         if write_sinks and self.sinks:

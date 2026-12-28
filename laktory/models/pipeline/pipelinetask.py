@@ -57,14 +57,14 @@ class PipelineTask(BaseModel):
         write_sinks:
             If `False` writing of node sinks will be skipped
         refresh:
-            What the run does: `INCREMENTAL`, `FULL` or `RESET`. See
+            What the run does: `INCREMENTAL`, `FULL` or `RESET_ONLY`. See
             `Pipeline.execute()`.
         named_dfs:
             Named DataFrames to be passed to pipeline nodes transformer.
         update_tables_metadata:
             Update tables metadata
         reset_mode:
-            Optional override for sinks `reset_mode` with `refresh` `FULL` or `RESET`.
+            Optional override for sinks `reset_mode` with `refresh` `FULL` or `RESET_ONLY`.
         """
 
         logger.info(f"Executing pipeline task '{self.name}'")

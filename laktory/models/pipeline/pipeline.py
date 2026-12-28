@@ -1037,25 +1037,25 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
     # Methods                                                                 #
     # ----------------------------------------------------------------------- #
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None) -> None:
+    def reset(self, mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None) -> None:
         """
         Delete the data and checkpoints of the sinks of all nodes.
 
         Parameters
         ----------
         mode:
-            Optional override for sinks `reset_mode` (`DROP` or `TRUNCATE`,
-            case-insensitive).
+            Optional override for sinks `reset_mode` (`DROP`, `TRUNCATE` or
+            `REPLACE`, case-insensitive).
 
         Raises
         ------
         NotImplementedError
             With a declarative orchestrator (`LAKEFLOW_DECLARATIVE_PIPELINE`,
             `SPARK_DECLARATIVE_PIPELINE`), whose tables are managed by the declarative
-            engine, as for `execute(refresh="RESET")`.
+            engine, as for `execute(refresh="RESET_ONLY")`.
         """
-        # Same validation as `execute(refresh="RESET", reset_mode=mode)`
-        _, mode = self.validate_run_parameters("RESET", mode)
+        # Same validation as `execute(refresh="RESET_ONLY", reset_mode=mode)`
+        _, mode = self.validate_run_parameters("RESET_ONLY", mode)
 
         logger.info(f"Resetting pipeline {self.name}")
 
@@ -1160,9 +1160,10 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
         Parameters
         ----------
         refresh:
-            `INCREMENTAL`, `FULL` or `RESET` (case-insensitive). Defaults to `INCREMENTAL`.
+            `INCREMENTAL`, `FULL` or `RESET_ONLY` (case-insensitive). Defaults to `INCREMENTAL`.
         reset_mode:
-            Optional `reset_mode` override (`DROP` or `TRUNCATE`, case-insensitive).
+            Optional `reset_mode` override (`DROP`, `TRUNCATE` or `REPLACE`,
+            case-insensitive).
         node_names:
             Names of the executed nodes. If provided, the override is also validated
             against their sinks.
@@ -1174,11 +1175,11 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
         """
         refresh, reset_mode = normalize_run_parameters(refresh, reset_mode)
 
-        if refresh == "RESET" and (
+        if refresh == "RESET_ONLY" and (
             self.is_orchestrator_ldp or self.is_orchestrator_sdp
         ):
             raise NotImplementedError(
-                "`refresh='RESET'` and `reset()` are not supported with declarative orchestrators, whose "
+                "`refresh='RESET_ONLY'` and `reset()` are not supported with declarative orchestrators, whose "
                 "tables are managed by the declarative engine. Use `refresh='FULL'` instead."
             )
 
@@ -1193,7 +1194,7 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
                     f"`reset_mode` override '{reset_mode}' is not supported with "
                     f"`refresh='FULL'` for nodes {nodes}, which write to shared tables: it "
                     "would also delete the rows of the other writers. Run with "
-                    "`refresh='RESET'` and the `reset_mode` override to reset the whole "
+                    "`refresh='RESET_ONLY'` and the `reset_mode` override to reset the whole "
                     "table, then run normally."
                 )
 
@@ -1206,8 +1207,8 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
         update_tables_metadata: bool = True,
         selects: list[str] | None = None,
         use_orchestrator: bool = False,
-        refresh: Literal["INCREMENTAL", "FULL", "RESET"] = "INCREMENTAL",
-        reset_mode: Literal["DROP", "TRUNCATE"] | None = None,
+        refresh: Literal["INCREMENTAL", "FULL", "RESET_ONLY"] = "INCREMENTAL",
+        reset_mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
         full_refresh: bool | None = None,
         params: dict[str, Any] | None = None,
     ) -> None:
@@ -1246,14 +1247,14 @@ class Pipeline(BaseModel, VirtualTerraformResource, PipelineChild):
               `APPEND` adds rows) and streaming sources resume from their checkpoint.
             - `FULL`: reset the sinks of the selected nodes (data and checkpoints, according
               to their `reset_mode`), then run: all the data is reprocessed.
-            - `RESET`: only reset the sinks of the selected nodes, without reading or writing
+            - `RESET_ONLY`: only reset the sinks of the selected nodes, without reading or writing
               data. The next run reprocesses all the data. Used to reset tables, e.g. before
               a breaking schema change, including the tables of shared sinks.
         reset_mode:
-            Override of the sinks `reset_mode` for this run (`DROP` or `TRUNCATE`), with
-            `refresh` `FULL` or `RESET`. For shared sinks (`shared`), the whole table is
+            Override of the sinks `reset_mode` for this run (`DROP`, `TRUNCATE` or
+            `REPLACE`), with `refresh` `FULL` or `RESET_ONLY`. For shared sinks (`shared`), the whole table is
             reset, including the rows written by other writers: only supported with
-            `refresh='RESET'`.
+            `refresh='RESET_ONLY'`.
         full_refresh:
             Replaced by `refresh` in 0.13.0: `True` raises an error (use
             `refresh='FULL'`), `False` runs incrementally with a deprecation warning.

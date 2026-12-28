@@ -4,6 +4,7 @@ from pydantic import Field
 
 from laktory._logger import get_logger
 from laktory.models.datasinks.basedatasink import BaseDataSink
+from laktory.typing import AnyFrame
 
 logger = get_logger(__name__)
 
@@ -59,7 +60,11 @@ class PipelineViewDataSink(BaseDataSink):
     # Reset                                                                   #
     # ----------------------------------------------------------------------- #
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(
+        self,
+        mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
+        df: AnyFrame | None = None,
+    ):
         """
         Delete sink data and checkpoints
 

@@ -40,6 +40,37 @@ def check_legacy_full_refresh(full_refresh) -> None:
     )
 
 
+def normalize_refresh(refresh: str | None, label: str = "`refresh`") -> str:
+    """
+    Validate and normalize a `refresh` value: upper case, `INCREMENTAL` by default.
+    `RESET`, renamed `RESET_ONLY` in 0.14.0, fails with a message naming its replacement.
+
+    Parameters
+    ----------
+    refresh:
+        `INCREMENTAL`, `FULL` or `RESET_ONLY` (case-insensitive)
+    label:
+        Name of the parameter, for error messages
+
+    Returns
+    -------
+    :
+        Normalized `refresh`
+    """
+    refresh = (refresh or "INCREMENTAL").upper()
+    if refresh == "RESET":
+        raise ValueError(
+            f"{label} 'RESET' was renamed 'RESET_ONLY' in 0.14.0. Update the job "
+            "triggers and Airflow `conf` passing it."
+        )
+    if refresh not in ["INCREMENTAL", "FULL", "RESET_ONLY"]:
+        raise ValueError(
+            f"{label} '{refresh}' is not supported. Use 'INCREMENTAL', 'FULL' or "
+            "'RESET_ONLY'."
+        )
+    return refresh
+
+
 def normalize_run_parameters(
     refresh: str | None, reset_mode: str | None
 ) -> tuple[str, str | None]:
@@ -50,34 +81,30 @@ def normalize_run_parameters(
     Parameters
     ----------
     refresh:
-        `INCREMENTAL`, `FULL` or `RESET` (case-insensitive). Defaults to `INCREMENTAL`.
+        `INCREMENTAL`, `FULL` or `RESET_ONLY` (case-insensitive). Defaults to `INCREMENTAL`.
     reset_mode:
-        Optional `reset_mode` override (`DROP` or `TRUNCATE`, case-insensitive).
+        Optional `reset_mode` override (`DROP`, `TRUNCATE` or `REPLACE`,
+        case-insensitive).
 
     Returns
     -------
     :
         Normalized `refresh` and `reset_mode`
     """
-    refresh = (refresh or "INCREMENTAL").upper()
-    if refresh not in ["INCREMENTAL", "FULL", "RESET"]:
-        raise ValueError(
-            f"`refresh` '{refresh}' is not supported. Use 'INCREMENTAL', 'FULL' or "
-            "'RESET'."
-        )
+    refresh = normalize_refresh(refresh)
 
     if not reset_mode:
         return refresh, None
 
     reset_mode = reset_mode.upper()
-    if reset_mode not in ["DROP", "TRUNCATE"]:
+    if reset_mode not in ["DROP", "TRUNCATE", "REPLACE"]:
         raise ValueError(
-            f"`reset_mode` override '{reset_mode}' is not supported. Use 'DROP' or "
-            "'TRUNCATE'."
+            f"`reset_mode` override '{reset_mode}' is not supported. Use 'DROP', "
+            "'TRUNCATE' or 'REPLACE'."
         )
     if refresh == "INCREMENTAL":
         raise ValueError(
-            f"`reset_mode` '{reset_mode}' requires `refresh` 'FULL' or 'RESET'."
+            f"`reset_mode` '{reset_mode}' requires `refresh` 'FULL' or 'RESET_ONLY'."
         )
     return refresh, reset_mode
 
@@ -109,7 +136,7 @@ def _execute():
         type=str,
         help=(
             "What the run does: incremental (no reset, sinks written according to their "
-            "mode), full (reset, then reprocess all the data) or reset (reset only)"
+            "mode), full (reset, then reprocess all the data) or reset_only (reset only)"
         ),
         default="INCREMENTAL",
         required=False,
@@ -117,7 +144,7 @@ def _execute():
     parser.add_argument(
         "--reset_mode",
         type=str,
-        help="Override of sinks reset mode (DROP or TRUNCATE)",
+        help="Override of sinks reset mode (DROP, TRUNCATE or REPLACE)",
         default=None,
         required=False,
     )

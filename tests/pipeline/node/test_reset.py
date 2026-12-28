@@ -194,6 +194,13 @@ def test_reset_never_executed(tmp_path):
             {"schema_name": "default", "table_name": "t", "reset_mode": "TRUNCATE"},
             "TRUNCATE",
         ),
+        # Default: REPLACE for Delta tables, DROP for other tables
+        ({"schema_name": "default", "table_name": "t"}, "REPLACE"),
+        ({"schema_name": "default", "table_name": "t", "format": "PARQUET"}, "DROP"),
+        (
+            {"schema_name": "default", "table_name": "t", "reset_mode": "DROP"},
+            "DROP",
+        ),
     ],
 )
 def test_reset_mode(tmp_path, sink, expected):
@@ -204,7 +211,49 @@ def test_reset_mode(tmp_path, sink, expected):
         sources=[{"format": "PARQUET", "path": str(tmp_path / "src/")}],
         sinks=[sink],
     )
-    assert node.sinks[0].reset_mode == expected
+    assert node.sinks[0]._get_reset_mode() == expected
+
+
+@pytest.mark.parametrize(
+    "orchestrator",
+    [
+        {"type": "LAKEFLOW_DECLARATIVE_PIPELINE"},
+        {"type": "SPARK_DECLARATIVE_PIPELINE"},
+    ],
+)
+def test_reset_mode_replace_declarative(orchestrator):
+    """Declarative engines handle the full refresh: no REPLACE default, and rejected"""
+
+    def _pl(sink):
+        return models.Pipeline(
+            name="pl",
+            nodes=[
+                {
+                    "name": "node0",
+                    "source": {"table_name": "laktory.default.src"},
+                    "sinks": [{"table_name": "laktory.default.t", **sink}],
+                }
+            ],
+            orchestrator=orchestrator,
+        )
+
+    assert _pl({}).nodes[0].sinks[0]._get_reset_mode() == "DROP"
+    with pytest.raises(ValueError, match="has no effect"):
+        _pl({"reset_mode": "REPLACE"})
+
+
+def test_reset_mode_replace_rejected_on_unsupported_sink(tmp_path):
+    with pytest.raises(ValueError, match="is not supported by FileDataSink"):
+        models.FileDataSink(
+            path=str(tmp_path / "sink/"), format="DELTA", reset_mode="REPLACE"
+        )
+    with pytest.raises(ValueError, match="is not supported by table"):
+        models.HiveMetastoreDataSink(
+            schema_name="default",
+            table_name="t",
+            format="PARQUET",
+            reset_mode="REPLACE",
+        )
 
 
 @pytest.mark.parametrize("reset_mode", ["DELETE_WHERE", "NONE"])
@@ -268,7 +317,8 @@ def test_reset_mode_round_trip(tmp_path):
     )
     content = pl.orchestrator.config_file.content_dict
     pl2 = models.Pipeline.model_validate_json(json.dumps(content))
-    assert [s.reset_mode for s in pl2.nodes[0].sinks] == ["TRUNCATE", "DROP"]
+    assert [s.reset_mode for s in pl2.nodes[0].sinks] == ["TRUNCATE", None]
+    assert [s._get_reset_mode() for s in pl2.nodes[0].sinks] == ["TRUNCATE", "DROP"]
 
 
 @pytest.mark.parametrize("backend", ["POLARS", "PYSPARK"])
@@ -307,7 +357,7 @@ def test_pipeline_reset_mode(tmp_path, monkeypatch):
             {"name": "slv", "sources": [{"node_name": "brz"}]},
         ],
     )
-    # Case-insensitive, as `execute(refresh="RESET", reset_mode=...)`
+    # Case-insensitive, as `execute(refresh="RESET_ONLY", reset_mode=...)`
     pl.reset(mode="truncate")
     assert calls == [("brz", "TRUNCATE"), ("slv", "TRUNCATE")]
 
@@ -334,7 +384,7 @@ def test_node_and_sink_reset_mode_case_insensitive(tmp_path):
     "orchestrator", ["LAKEFLOW_DECLARATIVE_PIPELINE", "SPARK_DECLARATIVE_PIPELINE"]
 )
 def test_pipeline_reset_declarative_raises(orchestrator, monkeypatch):
-    # Tables managed by the declarative engine: same guard as `refresh="RESET"`
+    # Tables managed by the declarative engine: same guard as `refresh="RESET_ONLY"`
     calls = []
     monkeypatch.setattr(
         models.PipelineNode, "reset", lambda self, mode=None: calls.append(mode)
@@ -562,7 +612,7 @@ def test_shared_removed_node(tmp_path):
     assert _feed_counts(path) == {"a": 3, "b": 3, "c": 3}
 
     # Cleaned up by a reset of the whole table
-    pl.execute(refresh="reset", reset_mode="DROP")
+    pl.execute(refresh="reset_only", reset_mode="DROP")
     pl.execute()
     assert _feed_counts(path) == {"a": 3, "b": 3}
 
@@ -601,7 +651,7 @@ def test_shared_node_owned_override_rejected(tmp_path):
     path = str(tmp_path / "shared")
     pl = _pipeline(_writers(path, _NODE_OWNED))
     pl.execute()
-    with pytest.raises(ValueError, match="Run with `refresh='RESET'`"):
+    with pytest.raises(ValueError, match="Run with `refresh='RESET_ONLY'`"):
         pl.execute(refresh="full", reset_mode="DROP")
 
 
@@ -626,7 +676,7 @@ def test_shared_several_pipelines(tmp_path):
     assert _feed_counts(path) == {"a": 3, "b": 3}
 
     # Reset of the whole table, pl1 rows lost until pl1 is refreshed
-    pl2.execute(refresh="reset", reset_mode="DROP")
+    pl2.execute(refresh="reset_only", reset_mode="DROP")
     pl2.execute()
     assert _feed_counts(path) == {"b": 3}
     pl1.execute(refresh="full")
@@ -731,11 +781,11 @@ def test_reset_single_writer(tmp_path):
     pl.execute()
 
     # Each writer deletes its own rows
-    pl.execute(refresh="reset", selects=["a"])
+    pl.execute(refresh="reset_only", selects=["a"])
     assert _feed_counts(path) == {"b": 3, "c": 3}
 
     # Whole table dropped by a single writer, e.g. from a job run of one task
-    pl.execute(refresh="reset", reset_mode="DROP", selects=["a"])
+    pl.execute(refresh="reset_only", reset_mode="DROP", selects=["a"])
     assert not Path(path).exists()
 
     pl.execute()
@@ -748,15 +798,15 @@ def test_reset_node_owned(tmp_path):
     pl.execute()
 
     # Without override: each writer deletes its own rows
-    pl.execute(refresh="reset", selects=["b"])
+    pl.execute(refresh="reset_only", selects=["b"])
     assert _feed_counts(path) == {"a": 3, "c": 3}
-    pl.execute(refresh="reset")
+    pl.execute(refresh="reset_only")
     assert Path(path).exists()
     assert _read(path).height == 0
 
     # With override: the table is dropped, e.g. before a breaking schema change
     pl.execute()
-    pl.execute(refresh="reset", reset_mode="DROP")
+    pl.execute(refresh="reset_only", reset_mode="DROP")
     assert not Path(path).exists()
     pl.execute()
     assert _feed_counts(path) == {"a": 3, "b": 3, "c": 3}
@@ -769,10 +819,10 @@ def test_reset_several_pipelines(tmp_path):
     pl1.execute()
     pl2.execute()
 
-    pl2.execute(refresh="reset")
+    pl2.execute(refresh="reset_only")
     assert _feed_counts(path) == {"a": 3}
 
-    pl2.execute(refresh="reset", reset_mode="DROP")
+    pl2.execute(refresh="reset_only", reset_mode="DROP")
     assert not Path(path).exists()
 
 
@@ -800,18 +850,29 @@ def test_legacy_full_refresh_false(tmp_path):
     assert _feed_counts(path) == {"a": 3}
 
 
+def test_refresh_reset_renamed(tmp_path):
+    """`refresh='RESET'`, renamed `RESET_ONLY` in 0.14.0, fails with a message naming its
+    replacement."""
+    pl = _pipeline(_writers(str(tmp_path / "shared"), _NODE_OWNED))
+    with pytest.raises(ValueError, match="renamed 'RESET_ONLY'"):
+        pl.validate_run_parameters("reset", "DROP", node_names=["a"])
+    with pytest.raises(ValueError, match="renamed 'RESET_ONLY'"):
+        pl.execute(refresh="RESET")
+
+
 def test_validate_run_parameters(tmp_path):
     pl = _pipeline(_writers(str(tmp_path / "shared"), _NODE_OWNED))
 
     assert pl.validate_run_parameters(None, None) == ("INCREMENTAL", None)
     # Case-insensitive
     assert pl.validate_run_parameters("full", "drop") == ("FULL", "DROP")
-    assert pl.validate_run_parameters("reset", "") == ("RESET", None)
-    assert pl.validate_run_parameters("reset", "DROP", node_names=["a"]) == (
-        "RESET",
+    assert pl.validate_run_parameters("full", "replace") == ("FULL", "REPLACE")
+    assert pl.validate_run_parameters("reset_only", "") == ("RESET_ONLY", None)
+    assert pl.validate_run_parameters("reset_only", "DROP", node_names=["a"]) == (
+        "RESET_ONLY",
         "DROP",
     )
-    with pytest.raises(ValueError, match="Run with `refresh='RESET'`"):
+    with pytest.raises(ValueError, match="Run with `refresh='RESET_ONLY'`"):
         pl.validate_run_parameters("full", "DROP", node_names=["a"])
 
 

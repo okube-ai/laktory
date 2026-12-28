@@ -551,7 +551,7 @@ def test_run_job_options():
         "--databricks-job",
         "job",
         "--refresh",
-        "Reset",
+        "Reset_Only",
         "--reset-mode",
         "drop",
         "--tasks",
@@ -560,8 +560,17 @@ def test_run_job_options():
     assert result.exit_code == 0, result.output
     kind, kwargs = _Dispatcher.calls[0]
     assert kind == "job"
-    assert kwargs["job_parameters"] == {"refresh": "RESET", "reset_mode": "DROP"}
+    assert kwargs["job_parameters"] == {"refresh": "RESET_ONLY", "reset_mode": "DROP"}
     assert kwargs["only"] == ["node-a", "node-b"]
+
+    result = _run(
+        "--databricks-job", "job", "--refresh", "full", "--reset-mode", "replace"
+    )
+    assert result.exit_code == 0, result.output
+    assert _Dispatcher.calls[0][1]["job_parameters"] == {
+        "refresh": "FULL",
+        "reset_mode": "REPLACE",
+    }
 
 
 def test_run_job_params():
@@ -592,6 +601,14 @@ def test_run_pipeline_options():
     )
 
 
+def test_run_refresh_reset_renamed():
+    """`--refresh RESET`, renamed `RESET_ONLY` in 0.14.0, fails before starting anything."""
+    result = _run("--databricks-job", "job", "--refresh", "RESET")
+    assert result.exit_code != 0
+    assert "renamed 'RESET_ONLY'" in str(result.exception)
+    assert _Dispatcher.calls == []
+
+
 def test_run_invalid_options():
     cases = [
         (["--databricks-job", "job", "--refresh", "partial"], "is not supported"),
@@ -600,7 +617,10 @@ def test_run_invalid_options():
             ["--databricks-job", "job", "--refresh", "full", "--reset-mode", "X"],
             "is not supported",
         ),
-        (["--databricks-pipeline", "pl", "--refresh", "reset"], "not supported with"),
+        (
+            ["--databricks-pipeline", "pl", "--refresh", "reset_only"],
+            "not supported with",
+        ),
         (["--databricks-pipeline", "pl", "--tasks", "a"], "not supported with"),
         (["--databricks-pipeline", "pl", "--param", "a=1"], "not supported with"),
         (["--databricks-job", "job", "--param", "client"], "not formatted as"),

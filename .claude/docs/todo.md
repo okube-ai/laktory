@@ -228,6 +228,50 @@ Design:
 streaming reader survive a full refresh; schema change on full refresh works; local Spark +
 delta-spark tests.
 
+**Status (2026-12-12): implemented on `feat/a11-replace-reset`, e2e run
+(`scratch/e2e/a11-replace/`).** UC table id, grants, tags, properties (incl. CDF), comment and
+history survive a REPLACE full refresh / reset; schema changes work. Fixed during the e2e:
+Delta-managed properties (`delta.rowTracking.*`) must not be copied. **Gate not met as written:
+any `CREATE OR REPLACE` (Databricks too) gives the Delta table a new id**, so streaming consumers
+(downstream nodes, TRIGGERED / CONTINUOUS synced tables) still need a full refresh, as with DROP.
+TRUNCATE keeps the Delta id: a TRIGGERED synced table followed it, deletes included.
+
+**Decision (2026-12-23): keep REPLACE as the default for Delta tables despite the gate.** It is
+never worse than DROP (streaming consumers need a full refresh with both) and keeps the UC
+object. Documented: streaming consumers need a full refresh; `reset_mode: TRUNCATE` for
+stable-schema tables feeding streams / synced tables. Gate amended accordingly.
+
+**Design change (2026-12-27, fourth review of #732):** the reset first replaced the table with its
+current schema, then the write replaced it again if the data schema differed, guarded by state
+checks (empty table, `DESCRIBE HISTORY`). Each review found a gap in those guards (pre-created
+tables, shared writers, `TRUNCATE` overrides, external `CREATE OR REPLACE`). Back to the original
+design: on a full refresh, `PipelineNode.execute()` resets the sinks after the transformer and
+expectations, with the data (`sink.reset(df=...)`), so the table is replaced once with the data
+schema (Spark analysis only, no compute). Bonus: a node failing before its write keeps its table.
+
+**Pending reset (2026-12-27, after the fifth review of #732):** a RESET run (or `reset()`) has
+no data, so `RESET` then a run differed from `FULL` (a schema change failed, unlike `DROP` in
+0.13). The REPLACE reset without data now sets the table property `laktory.reset.pending`; the
+next `create()` (called by the node before every write) replaces the table with the data schema
+and drops the marker (excluded from copied properties). Explicit marker, not inferred from
+history: a pre-created table, an outside `CREATE OR REPLACE` or a `TRUNCATE` never carry it. If
+the table holds rows when the marker is found, it is kept and the marker removed. Shared tables
+are not marked (their schema is the union of the writers' columns), which also avoids writers
+racing on the marker. Sixth review: the next write only removes the marker when the data has the
+same columns and types (`_same_columns`, keeps the Delta id for consumers refreshed after the
+reset), and a `TRUNCATE` reset removes it.
+
+**Naming (2026-12-27):** the `refresh` value `RESET` is renamed `RESET_ONLY` (breaking in 0.14.0:
+`RESET` fails with a message naming `RESET_ONLY`, `normalize_refresh()` in `pipeline/_execute.py`): `refresh` values name runs
+(`INCREMENTAL`, `FULL`, `RESET_ONLY` = first half of `FULL`), "reset" names what happens to a
+sink (`reset()`, `reset_mode`), as Databricks (`full_refresh`, `pipelines.reset.allowed`).
+`reset_mode` and the `REPLACE` / `TRUNCATE` / `DROP` values (SQL statements) are kept.
+
+**Views (2026-12-23): `REPLACE` also supported and default for views.** Probed on UC:
+`CREATE OR REPLACE VIEW` keeps the table id, grants, tags and comment but drops properties;
+`ALTER VIEW ... AS` keeps all of them (schema change included), while `DROP` loses everything.
+REPLACE on a view skips the drop; an existing view is written with `ALTER VIEW ... AS`.
+
 ## A12 — Default resource name prefix: strict match (DROPPED)
 
 **Decision (2026-10-23, #697): dropped.** The strict `{resource_type_id}-` prefix check would
@@ -483,3 +527,15 @@ Why not fixed now: unrelated to the dependency baseline of #728.
 
 Suggested fix: `engine.String`, an explicit error for unsupported types (or map `INTEGER`,
 `DOUBLE`, `STRING`, ... too), and re-enable the `CAST` tests.
+
+## A26 — `reset_mode: ${vars.x}` rejected at validation
+
+Found 2026-12-23 by the second review of #732 (pre-existing on main, with `TRUNCATE`).
+`BaseDataSink.validate_reset_mode` compares the raw value with the supported modes before
+variables are injected, so the documented `reset_mode: ${vars.reset_mode}` (`refresh.md`,
+`AGENTS.md`) fails with "`reset_mode` '${vars.rm}' is not supported by table ...".
+
+Why not fixed now: pre-existing, unrelated to the `REPLACE` mode of #732.
+
+Suggested fix: skip `validate_reset_mode` while the value is a `${...}` placeholder (it is
+validated again after injection), with a test of a sink using `reset_mode: ${vars.x}`.

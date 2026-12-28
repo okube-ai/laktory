@@ -14,8 +14,84 @@ from laktory.models.datasinks.basedatasink import BaseDataSink
 from laktory.models.datasinks.basedatasink import retry_on_concurrent_commit
 from laktory.models.datasinks.tabledatasinkmetadata import TableDataSinkMetadata
 from laktory.models.datasources.tabledatasource import TableDataSource
+from laktory.typing import AnyFrame
 
 logger = get_logger(__name__)
+
+# Table properties managed by Delta (or the platform), not copied when a table is replaced:
+# Delta rejects some of them on create (e.g. `delta.rowTracking.*`, generated when row
+# tracking is enabled) and sets them again itself.
+_REPLACE_SKIPPED_PROPERTIES = (
+    "delta.rowTracking.",
+    "delta.columnMapping.maxColumnId",
+    "delta.feature.",
+    "delta.minReaderVersion",
+    "delta.minWriterVersion",
+    "delta.lastCommitTimestamp",
+    "delta.lastUpdateVersion",
+    "spark.sql.statistics.",
+    "databricks.internal.",
+    "laktory.reset.pending",
+)
+
+# Set by a `REPLACE` reset without data (`RESET_ONLY` run, `reset()`): the table keeps its
+# schema until the next write, which replaces it with the schema of the data.
+_RESET_PENDING_PROPERTY = "laktory.reset.pending"
+
+
+def _missing_columns(expr: str, names: list[str]) -> list[str]:
+    """Columns referenced by the SQL expression `expr` that are not in `names`"""
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        parsed = sqlglot.parse_one(expr, read="databricks")
+    except Exception:
+        return []
+    lower = {n.lower() for n in names}
+    # Top-level column: `address` for the struct field `address.zip`
+    cols = {c.parts[0].name for c in parsed.find_all(exp.Column)}
+    return sorted(c for c in cols if c.lower() not in lower)
+
+
+def _plain_type(dtype):
+    """Spark data type without nested field metadata (e.g. comments) and nullability,
+    to compare column types"""
+    from pyspark.sql.types import ArrayType
+    from pyspark.sql.types import MapType
+    from pyspark.sql.types import StructField
+    from pyspark.sql.types import StructType
+
+    if isinstance(dtype, StructType):
+        return StructType(
+            [StructField(f.name.lower(), _plain_type(f.dataType)) for f in dtype.fields]
+        )
+    if isinstance(dtype, ArrayType):
+        return ArrayType(_plain_type(dtype.elementType))
+    if isinstance(dtype, MapType):
+        return MapType(_plain_type(dtype.keyType), _plain_type(dtype.valueType))
+    return dtype
+
+
+def _same_columns(schema, other) -> bool:
+    """`schema` and `other` have the same columns (case-insensitive, any order) with the
+    same types (without nested field comments and nullability)"""
+
+    def _columns(s):
+        return {f.name.lower(): _plain_type(f.dataType) for f in s.fields}
+
+    return _columns(schema) == _columns(other)
+
+
+def _generated_columns(ddl: str | None) -> list[str]:
+    """Identity and generated columns declared in a `SHOW CREATE TABLE` statement"""
+    if not ddl:
+        return []
+    pattern = re.compile(
+        r"^\s*(`[^`]+`|[^\s`(]+)\s+.*?\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\b",
+        re.MULTILINE | re.IGNORECASE,
+    )
+    return [m.group(1).strip("`") for m in pattern.finditer(ddl)]
 
 
 class TableDataSink(BaseDataSink):
@@ -146,6 +222,8 @@ class TableDataSink(BaseDataSink):
             return False
 
         if self.exists():
+            if df is not None and self._apply_pending_reset(df):
+                return True
             logger.info("Table exists. Skipping.")
             return False
 
@@ -235,7 +313,12 @@ class TableDataSink(BaseDataSink):
         logger.info(f"Creating view {self.full_name} AS {view_definition.expr}")
 
         _view = view_definition.to_sql()
-        df = spark.sql(f"CREATE OR REPLACE VIEW {self.full_name} AS {_view}")
+        if self._is_existing_view():
+            # Unlike `CREATE OR REPLACE VIEW`, keeps the view properties (on Unity
+            # Catalog, both keep the table id, grants, tags and comment).
+            df = spark.sql(f"ALTER VIEW {self.full_name} AS {_view}")
+        else:
+            df = spark.sql(f"CREATE OR REPLACE VIEW {self.full_name} AS {_view}")
         if self.parent_pipeline_node:
             self.parent_pipeline_node._output_df = df
 
@@ -254,6 +337,14 @@ class TableDataSink(BaseDataSink):
         else:
             raise NotImplementedError()
 
+    def _is_existing_view(self) -> bool:
+        from laktory import get_spark_session
+
+        spark = get_spark_session()
+        if not spark.catalog.tableExists(self.full_name):
+            return False
+        return spark.catalog.getTable(self.full_name).tableType == "VIEW"
+
     @property
     def reset_target(self) -> str | None:
         if self.table_type != "TABLE":
@@ -263,9 +354,20 @@ class TableDataSink(BaseDataSink):
     @property
     def _supported_reset_modes(self) -> list[str]:
         if self.table_type != "TABLE":
-            # Views can't be truncated
-            return ["DROP"]
-        return super()._supported_reset_modes
+            # Views can't be truncated. A view holds no data: `REPLACE` keeps it on reset,
+            # its definition is replaced by the next write.
+            return ["DROP", "REPLACE"]
+        modes = super()._supported_reset_modes
+        if not self._is_declarative and (self.format or "DELTA").upper() == "DELTA":
+            # Delta natively supports `CREATE OR REPLACE TABLE`
+            modes = modes + ["REPLACE"]
+        return modes
+
+    @property
+    def _default_reset_mode(self) -> str:
+        if "REPLACE" in self._supported_reset_modes:
+            return "REPLACE"
+        return "DROP"
 
     @property
     def _reset_mode_label(self) -> str:
@@ -285,16 +387,26 @@ class TableDataSink(BaseDataSink):
             self.table_type == "TABLE" and (self.format or "DELTA").upper() == "DELTA"
         )
 
-    def reset(self, mode: Literal["DROP", "TRUNCATE"] | None = None):
+    def reset(
+        self,
+        mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
+        df: AnyFrame | None = None,
+    ):
         """
         Delete sink data and checkpoints
 
         Parameters
         ----------
         mode:
-            Optional override for `reset_mode` (`DROP` or `TRUNCATE`), taking precedence
-            over the resolved `self.reset_mode` value for this call only.
+            Optional override for `reset_mode` (`DROP`, `TRUNCATE` or `REPLACE`), taking
+            precedence over the resolved `self.reset_mode` value for this call only.
+        df:
+            Data to be written after the reset (full refresh). With `REPLACE`, the table is
+            replaced with its schema (e.g. a column added). Without it, the table keeps
+            its current schema.
         """
+        if df is not None:
+            self._update_backend_from_df(df)
 
         if self.dataframe_backend == DataFrameBackends.PYSPARK:
             from laktory import get_spark_session
@@ -327,6 +439,26 @@ class TableDataSink(BaseDataSink):
                             logger.info(f"Deleting data file {path}")
                             os.remove(path)
 
+            elif reset_mode == "REPLACE" and self.table_type == "VIEW":
+                logger.info(
+                    f"Keeping view {self.full_name}: its definition is replaced on write"
+                )
+
+            elif reset_mode == "REPLACE":
+                if self.exists():
+                    logger.info(f"Replacing table {self.full_name} with an empty table")
+                    # Without data, the next write sets the schema (pending reset). A
+                    # shared table keeps its schema: it holds the columns of all writers.
+                    pending = df is None and self.shared is None
+                    # Writers of a shared target may replace it concurrently (`reset_mode`
+                    # override of a `refresh="RESET_ONLY"` run): a replace can be retried.
+                    retry_on_concurrent_commit(
+                        lambda: self._replace_table(
+                            self._replace_schema(df), pending=pending
+                        ),
+                        label=self.full_name,
+                    )
+
             elif reset_mode == "TRUNCATE":
                 # Delta does not implement Spark's `SupportsTruncate`/`TRUNCATE TABLE` DDL
                 # (verified: raises "Table does not support truncates"). `DELETE FROM` with
@@ -335,12 +467,16 @@ class TableDataSink(BaseDataSink):
                 if self.exists():
                     logger.info(f"Truncating table {self.full_name}")
                     # Writers of a shared target may truncate it concurrently (e.g. node-owned
-                    # writers of a `refresh="RESET"` run): once another writer emptied it, a retry
+                    # writers of a `refresh="RESET_ONLY"` run): once another writer emptied it, a retry
                     # has nothing left to delete.
                     retry_on_concurrent_commit(
                         lambda: spark.sql(f"DELETE FROM {self.full_name}"),
                         label=self.full_name,
                     )
+                    # A pending `REPLACE` reset (earlier `RESET_ONLY` run) is superseded
+                    detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first()
+                    if _RESET_PENDING_PROPERTY in (detail["properties"] or {}):
+                        self._unset_pending_reset()
 
             else:
                 raise ValueError(f"`reset_mode` '{reset_mode}' is not supported.")
@@ -352,6 +488,201 @@ class TableDataSink(BaseDataSink):
             raise TypeError(
                 f"DataFrame backend {self.dataframe_backend} is not supported."
             )
+
+    def _apply_pending_reset(self, df) -> bool:
+        """
+        Complete a `REPLACE` reset done without data (`RESET_ONLY` run, `reset()`): replace the
+        table with the schema of `df`, the first data written since, if it differs from the
+        current one. Otherwise, or if rows were written in between (e.g. outside Laktory),
+        the table is kept (same Delta id) and the marker removed.
+
+        Returns True if the table was replaced.
+        """
+        self._update_backend_from_df(df)
+        if (
+            self.dataframe_backend != DataFrameBackends.PYSPARK
+            or self.table_type != "TABLE"
+            or "REPLACE" not in self._supported_reset_modes
+        ):
+            return False
+
+        from laktory import get_spark_session
+
+        spark = get_spark_session()
+        detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first().asDict()
+        if (detail.get("properties") or {}).get(_RESET_PENDING_PROPERTY) != "true":
+            return False
+
+        if detail.get("numFiles"):
+            logger.warning(
+                f"Table {self.full_name} has a pending `REPLACE` reset but holds data "
+                "written since: it is kept with its schema."
+            )
+            self._unset_pending_reset()
+            return False
+
+        schema = self._replace_schema(df)
+        if _same_columns(schema, spark.table(self.full_name).schema):
+            # Same columns and types: keep the table (and its Delta id, which streaming
+            # consumers refreshed since the reset read)
+            logger.info(
+                f"Table {self.full_name} already has the schema of the data: pending "
+                "`REPLACE` reset completed."
+            )
+            self._unset_pending_reset()
+            return False
+
+        logger.info(
+            f"Replacing table {self.full_name} with the schema of the data (pending "
+            "`REPLACE` reset)"
+        )
+        self._replace_table(schema)
+        return True
+
+    def _unset_pending_reset(self) -> None:
+        from laktory import get_spark_session
+
+        get_spark_session().sql(
+            f"ALTER TABLE {self.full_name} UNSET TBLPROPERTIES IF EXISTS "
+            f"('{_RESET_PENDING_PROPERTY}')"
+        )
+
+    def _replace_table(self, schema, pending: bool = False) -> None:
+        """
+        Replace the table with an empty Delta table of `schema` (`CREATE OR REPLACE TABLE`).
+        `schema` is the current one (reset without data) or the schema of the data written
+        next (full refresh). With `pending`, the table is marked for the next write to
+        replace it with the schema of the data (`_apply_pending_reset`).
+        Unlike a `DROP`, the table object is kept, with its grants, tags and history (on
+        Unity Catalog, its id). The Delta table id changes: streaming consumers of the table
+        need a full refresh, as with `DROP`. Old data files are
+        kept until `VACUUM`. Table properties (e.g. change data feed), comment,
+        partitioning, clustering, `NOT NULL` columns and column defaults are reset by a
+        replace: they are copied from the current table, except the properties managed by
+        Delta.
+        """
+        from delta.tables import DeltaTable
+        from pyspark.sql.types import StructField
+        from pyspark.sql.types import StructType
+
+        from laktory import get_spark_session
+
+        spark = get_spark_session()
+
+        detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first().asDict()
+        names = [f.name for f in schema.fields]
+
+        generated = _generated_columns(self._show_create_table())
+        if generated:
+            logger.warning(
+                f"Identity and generated columns of {self.full_name} ({generated}) are "
+                "replaced by plain columns: their definition is not kept by a `REPLACE` "
+                "reset. Use `reset_mode: TRUNCATE` to keep them."
+            )
+        # Columns that are `NOT NULL` in the current table stay so. Unlike a CTAS
+        # (`writeTo().createOrReplace()`), the Delta table builder keeps nullability.
+        # Column comments and defaults of the current table are kept too, also when the
+        # schema changes (the schema of the data has its own metadata).
+        # A column whose type changed is handled as a new column: its default and the
+        # `CHECK` constraints using it may not apply to the new type. Types are compared
+        # without nested field comments and nullability; an unchanged type is taken from
+        # the current table, which keeps its nested field comments.
+        current = {f.name.lower(): f for f in spark.table(self.full_name).schema.fields}
+        retyped = sorted(
+            f.name
+            for f in schema.fields
+            if f.name.lower() in current
+            and _plain_type(current[f.name.lower()].dataType) != _plain_type(f.dataType)
+        )
+        kept = [n for n in names if n not in retyped]
+
+        def _field(f):
+            cur = current.get(f.name.lower())
+            metadata = dict(f.metadata)
+            if f.name in retyped:
+                metadata.pop("CURRENT_DEFAULT", None)
+                if "comment" in cur.metadata:
+                    metadata["comment"] = cur.metadata["comment"]
+                return StructField(f.name, f.dataType, f.nullable, metadata)
+            if cur is None:
+                return f
+            for k in ("comment", "CURRENT_DEFAULT"):
+                if k in cur.metadata:
+                    metadata[k] = cur.metadata[k]
+            return StructField(
+                f.name, cur.dataType, f.nullable and cur.nullable, metadata
+            )
+
+        schema = StructType([_field(f) for f in schema.fields])
+
+        # The table keeps its location (external tables included)
+        builder = DeltaTable.createOrReplace(spark).tableName(self.full_name)
+        builder = builder.addColumns(schema)
+        for k, v in (detail.get("properties") or {}).items():
+            if k.startswith(_REPLACE_SKIPPED_PROPERTIES):
+                continue
+            if k.startswith("delta.constraints."):
+                missing = _missing_columns(v, kept)
+                if missing:
+                    logger.warning(
+                        f"CHECK constraint '{k.removeprefix('delta.constraints.')}' "
+                        f"({v}) of {self.full_name} is dropped: columns {missing} are "
+                        "no longer in the table or have a new type."
+                    )
+                    continue
+            builder = builder.property(k, v)
+        if pending:
+            builder = builder.property(_RESET_PENDING_PROPERTY, "true")
+        if detail.get("description"):
+            builder = builder.comment(detail["description"])
+        partitions = [c for c in detail.get("partitionColumns") or [] if c in names]
+        if partitions:
+            builder = builder.partitionedBy(*partitions)
+        builder.execute()
+
+        clustering = [c for c in detail.get("clusteringColumns") or [] if c in names]
+        if clustering:
+            cols = ", ".join(f"`{c}`" for c in clustering)
+            spark.sql(f"ALTER TABLE {self.full_name} CLUSTER BY ({cols})")
+
+        # The builder drops column defaults
+        for f in schema.fields:
+            default = f.metadata.get("CURRENT_DEFAULT")
+            if default is not None:
+                spark.sql(
+                    f"ALTER TABLE {self.full_name} ALTER COLUMN `{f.name}` "
+                    f"SET DEFAULT {default}"
+                )
+
+    def _show_create_table(self) -> str | None:
+        """`SHOW CREATE TABLE` statement, `None` where not supported (e.g. Delta OSS)"""
+        from laktory import get_spark_session
+
+        try:
+            return (
+                get_spark_session()
+                .sql(f"SHOW CREATE TABLE {self.full_name}")
+                .first()[0]
+            )
+        except Exception:
+            return None
+
+    def _replace_schema(self, df):
+        """Schema of the table replacing the current one: the schema of the data to be
+        written if any (merge target schema for merge sinks), else the current one."""
+        from laktory import get_spark_session
+
+        schema = None
+        if df is not None:
+            if self.merge_cdc_options is not None:
+                native_df = df.to_native()
+                self.merge_cdc_options._source_schema = native_df.schema
+                schema = self.merge_cdc_options._target_schema(native_df)
+            else:
+                schema = self._get_create_schema(df)
+        if schema is None:
+            schema = get_spark_session().table(self.full_name).schema
+        return schema
 
     # ----------------------------------------------------------------------- #
     # Source                                                                  #
