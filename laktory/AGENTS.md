@@ -520,7 +520,7 @@ sinks:
   `reader_kwargs: {skipChangeCommits: true}` on a `node_name` reader, refreshes of the other
   writers have no effect, but a refresh of the writer it reads duplicates its rows downstream
   unless the reader is fully refreshed too.
-- Reset / drop a shared table as a whole: `refresh=RESET` + `reset_mode=DROP` (or `TRUNCATE`, `REPLACE`) on
+- Reset / drop a shared table as a whole: `refresh=RESET_ONLY` + `reset_mode=DROP` (or `TRUNCATE`, `REPLACE`) on
   any selection of writer tasks (one is enough); the checkpoints of all its writers in the
   pipeline are reset too. `refresh=FULL` + override is rejected on shared sinks (a full
   refresh never deletes the other writers' rows).
@@ -536,7 +536,7 @@ sinks:
 - Keep writer ids stable: rows of a renamed/removed writer or of a decommissioned pipeline are
   never deleted by a full refresh (clean up with `DELETE FROM <table> WHERE _laktory_writer =
   '<id>'`, or reset the table). A table written before being shared has no writer column (e.g. several nodes
-  writing to it before 0.13.0): writes and refreshes fail until it is dropped once (`refresh=RESET`, `reset_mode=DROP`).
+  writing to it before 0.13.0): writes and refreshes fail until it is dropped once (`refresh=RESET_ONLY`, `reset_mode=DROP`).
 - Full guide: https://www.laktory.ai/concepts/sharedsinks/
 
 ### Data Pipeline — Pipeline parameters (one deployed pipeline, many clients)
@@ -903,7 +903,7 @@ What a run does is selected with `refresh`:
 |---|---|
 | `INCREMENTAL` (default) | no reset: sinks are written according to their `mode`, streams resume from their checkpoint |
 | `FULL` | reset the sinks of the selected nodes (data and checkpoints), then reprocess everything |
-| `RESET` | only reset the sinks of the selected nodes; no data read or written |
+| `RESET_ONLY` | only reset the sinks of the selected nodes; no data read or written |
 
 - Python: `pl.execute(refresh="FULL")`; `LAKEFLOW_JOB`: `refresh` job parameter (*Run now with
   different parameters*) or `laktory run --databricks-job <job> --refresh FULL [--reset-mode DROP]
@@ -913,7 +913,7 @@ What a run does is selected with `refresh`:
   warns - never generate it.
 - How a sink is reset is set by `reset_mode`: `REPLACE` (default for Delta tables since 0.14.0:
   `CREATE OR REPLACE TABLE`, keeps the UC table, grants, tags, history, properties, CHECK constraints, NOT NULL, column comments/defaults - not PK/FK constraints nor identity/generated column definitions; on a full
-  refresh the table is replaced with the schema of the data to write (reset after the transformer); a RESET run keeps the current schema; new Delta id, so streaming consumers incl.
+  refresh the table is replaced with the schema of the data to write (reset after the transformer); a RESET_ONLY run replaces with the current schema and sets `laktory.reset.pending`, and the next write replaces the table with its data schema (not on shared tables); new Delta id, so streaming consumers incl.
   TRIGGERED / CONTINUOUS synced tables still need a full refresh - `TRUNCATE` keeps them; on a view: keeps the view, the next write runs `ALTER VIEW ... AS`, default for views too), `DROP` (default for other sinks; recreated on next
   write), `TRUNCATE` (keeps table, schema, grants; also DELTA files - same table id). Only sinks
   natively supporting the mode: `REPLACE` Delta tables and views, `TRUNCATE` tables (not views)
@@ -922,11 +922,11 @@ What a run does is selected with `refresh`:
   Set per sink only: for many sinks, use a variable (`reset_mode: ${vars.reset_mode}`). To reset only the rows of a sink (e.g. `client_id = 'acme'`), use
   `shared: {where: ...}` instead.
 - Override for one run with `reset_mode` (`DROP`, `TRUNCATE` or `REPLACE`), together with `refresh` `FULL`
-  or `RESET` (rejected on `INCREMENTAL`): `pl.execute(refresh="FULL", reset_mode="DROP")`, or the
+  or `RESET_ONLY` (rejected on `INCREMENTAL`): `pl.execute(refresh="FULL", reset_mode="DROP")`, or the
   `reset_mode` job parameter / DAG param. Rejected on a full refresh of shared sinks: run
-  `refresh="RESET"` with the override first, then a normal run.
+  `refresh="RESET_ONLY"` with the override first, then a normal run.
 - Resetting a table without table grants (e.g. before a breaking schema change): run the job with
-  `refresh=RESET` and `reset_mode=DROP` (optionally on a subset of tasks), then a normal run.
+  `refresh=RESET_ONLY` and `reset_mode=DROP` (optionally on a subset of tasks), then a normal run.
 - The deleted-row count of shared-sink deletes (writer column or `shared.where`) is logged:
   check it to catch a wrong predicate.
 - Full guide: https://www.laktory.ai/concepts/refresh/

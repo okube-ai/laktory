@@ -247,8 +247,23 @@ checks (empty table, `DESCRIBE HISTORY`). Each review found a gap in those guard
 tables, shared writers, `TRUNCATE` overrides, external `CREATE OR REPLACE`). Back to the original
 design: on a full refresh, `PipelineNode.execute()` resets the sinks after the transformer and
 expectations, with the data (`sink.reset(df=...)`), so the table is replaced once with the data
-schema (Spark analysis only, no compute). A RESET run replaces with the current schema; a later
-schema change needs a full refresh. Bonus: a node failing before its write keeps its table.
+schema (Spark analysis only, no compute). Bonus: a node failing before its write keeps its table.
+
+**Pending reset (2026-12-27, after the fifth review of #732):** a RESET run (or `reset()`) has
+no data, so `RESET` then a run differed from `FULL` (a schema change failed, unlike `DROP` in
+0.13). The REPLACE reset without data now sets the table property `laktory.reset.pending`; the
+next `create()` (called by the node before every write) replaces the table with the data schema
+and drops the marker (excluded from copied properties). Explicit marker, not inferred from
+history: a pre-created table, an outside `CREATE OR REPLACE` or a `TRUNCATE` never carry it. If
+the table holds rows when the marker is found, it is kept and the marker removed. Shared tables
+are not marked (their schema is the union of the writers' columns), which also avoids writers
+racing on the marker.
+
+**Naming (2026-12-27):** the `refresh` value `RESET` is renamed `RESET_ONLY` (breaking in 0.14.0:
+`RESET` fails with a message naming `RESET_ONLY`, `normalize_refresh()` in `pipeline/_execute.py`): `refresh` values name runs
+(`INCREMENTAL`, `FULL`, `RESET_ONLY` = first half of `FULL`), "reset" names what happens to a
+sink (`reset()`, `reset_mode`), as Databricks (`full_refresh`, `pipelines.reset.allowed`).
+`reset_mode` and the `REPLACE` / `TRUNCATE` / `DROP` values (SQL statements) are kept.
 
 **Views (2026-12-23): `REPLACE` also supported and default for views.** Probed on UC:
 `CREATE OR REPLACE VIEW` keeps the table id, grants, tags and comment but drops properties;

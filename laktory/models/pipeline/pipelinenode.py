@@ -666,7 +666,7 @@ class PipelineNode(BaseModel, PipelineChild):
             Optional override for sinks `reset_mode` (`DROP`, `TRUNCATE` or
             `REPLACE`, case-insensitive).
         """
-        _, mode = normalize_run_parameters("RESET", mode)
+        _, mode = normalize_run_parameters("RESET_ONLY", mode)
         self._reset_sinks(mode)
 
     def _reset_sinks(self, mode, with_data: bool = False) -> None:
@@ -729,7 +729,7 @@ class PipelineNode(BaseModel, PipelineChild):
         self,
         apply_transformer: bool = True,
         write_sinks: bool = True,
-        refresh: Literal["INCREMENTAL", "FULL", "RESET"] = "INCREMENTAL",
+        refresh: Literal["INCREMENTAL", "FULL", "RESET_ONLY"] = "INCREMENTAL",
         named_dfs: dict[str, AnyFrame] = None,
         update_tables_metadata: bool = True,
         reset_mode: Literal["DROP", "TRUNCATE", "REPLACE"] | None = None,
@@ -751,14 +751,14 @@ class PipelineNode(BaseModel, PipelineChild):
             Flag to include writing sink in the execution
         refresh:
             What the run does: `INCREMENTAL` (default), `FULL` (reset the sinks, then
-            reprocess all the data) or `RESET` (only reset the sinks, without reading or
+            reprocess all the data) or `RESET_ONLY` (only reset the sinks, without reading or
             writing data). See `Pipeline.execute()`.
         named_dfs:
             Named DataFrame passed to transformer nodes
         update_tables_metadata:
             Update tables metadata
         reset_mode:
-            Optional override for sinks `reset_mode` with `refresh` `FULL` or `RESET`.
+            Optional override for sinks `reset_mode` with `refresh` `FULL` or `RESET_ONLY`.
         full_refresh:
             Replaced by `refresh` in 0.13.0: `True` raises an error (use
             `refresh='FULL'`), `False` runs incrementally with a deprecation warning.
@@ -767,7 +767,7 @@ class PipelineNode(BaseModel, PipelineChild):
         Returns
         -------
         :
-            output DataFrame, `None` with `refresh='RESET'`
+            output DataFrame, `None` with `refresh='RESET_ONLY'`
         """
         logger.info(f"Executing pipeline node {self.name}")
 
@@ -781,7 +781,7 @@ class PipelineNode(BaseModel, PipelineChild):
         else:
             refresh, reset_mode = normalize_run_parameters(refresh, reset_mode)
 
-        if refresh == "RESET":
+        if refresh == "RESET_ONLY":
             self.reset(mode=reset_mode)
             return None
 
@@ -862,7 +862,7 @@ class PipelineNode(BaseModel, PipelineChild):
         # Full refresh: reset once the data is defined (not computed), before writing:
         # a table kept by the reset (`REPLACE`) gets the schema of the data.
         if refresh == "FULL":
-            _, mode = normalize_run_parameters("RESET", reset_mode)
+            _, mode = normalize_run_parameters("RESET_ONLY", reset_mode)
             self._reset_sinks(mode, with_data=True)
 
         # Output and Quarantine to Sinks

@@ -40,6 +40,37 @@ def check_legacy_full_refresh(full_refresh) -> None:
     )
 
 
+def normalize_refresh(refresh: str | None, label: str = "`refresh`") -> str:
+    """
+    Validate and normalize a `refresh` value: upper case, `INCREMENTAL` by default.
+    `RESET`, renamed `RESET_ONLY` in 0.14.0, fails with a message naming its replacement.
+
+    Parameters
+    ----------
+    refresh:
+        `INCREMENTAL`, `FULL` or `RESET_ONLY` (case-insensitive)
+    label:
+        Name of the parameter, for error messages
+
+    Returns
+    -------
+    :
+        Normalized `refresh`
+    """
+    refresh = (refresh or "INCREMENTAL").upper()
+    if refresh == "RESET":
+        raise ValueError(
+            f"{label} 'RESET' was renamed 'RESET_ONLY' in 0.14.0. Update the job "
+            "triggers and Airflow `conf` passing it."
+        )
+    if refresh not in ["INCREMENTAL", "FULL", "RESET_ONLY"]:
+        raise ValueError(
+            f"{label} '{refresh}' is not supported. Use 'INCREMENTAL', 'FULL' or "
+            "'RESET_ONLY'."
+        )
+    return refresh
+
+
 def normalize_run_parameters(
     refresh: str | None, reset_mode: str | None
 ) -> tuple[str, str | None]:
@@ -50,7 +81,7 @@ def normalize_run_parameters(
     Parameters
     ----------
     refresh:
-        `INCREMENTAL`, `FULL` or `RESET` (case-insensitive). Defaults to `INCREMENTAL`.
+        `INCREMENTAL`, `FULL` or `RESET_ONLY` (case-insensitive). Defaults to `INCREMENTAL`.
     reset_mode:
         Optional `reset_mode` override (`DROP`, `TRUNCATE` or `REPLACE`,
         case-insensitive).
@@ -60,12 +91,7 @@ def normalize_run_parameters(
     :
         Normalized `refresh` and `reset_mode`
     """
-    refresh = (refresh or "INCREMENTAL").upper()
-    if refresh not in ["INCREMENTAL", "FULL", "RESET"]:
-        raise ValueError(
-            f"`refresh` '{refresh}' is not supported. Use 'INCREMENTAL', 'FULL' or "
-            "'RESET'."
-        )
+    refresh = normalize_refresh(refresh)
 
     if not reset_mode:
         return refresh, None
@@ -78,7 +104,7 @@ def normalize_run_parameters(
         )
     if refresh == "INCREMENTAL":
         raise ValueError(
-            f"`reset_mode` '{reset_mode}' requires `refresh` 'FULL' or 'RESET'."
+            f"`reset_mode` '{reset_mode}' requires `refresh` 'FULL' or 'RESET_ONLY'."
         )
     return refresh, reset_mode
 

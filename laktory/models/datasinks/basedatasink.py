@@ -1081,7 +1081,7 @@ class BaseDataSink(BaseModel, PipelineChild):
             f"'{self.reset_target}' is shared (`shared` options), but it has no "
             f"`{self.shared.column}` column identifying the writer of each row: it was "
             "written before being shared. Drop it once, e.g. by running the pipeline with "
-            "`refresh='RESET'` and `reset_mode='DROP'`, then run normally."
+            "`refresh='RESET_ONLY'` and `reset_mode='DROP'`, then run normally."
         )
 
     def _check_writer_id(self):

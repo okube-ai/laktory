@@ -8,9 +8,9 @@ does, `reset_mode` how sinks are reset.
 |---|---|
 | `INCREMENTAL` (default) | writes the sinks according to their `mode` (`APPEND` adds rows, `OVERWRITE` replaces them); streaming sources resume from their checkpoint |
 | `FULL` | resets the sinks of the selected nodes, then runs: all the data is reprocessed. A node resets its sinks once its data is defined (sources read, transformer and expectations applied), right before writing |
-| `RESET` | only resets the sinks of the selected nodes, without reading or writing data |
+| `RESET_ONLY` | only resets the sinks of the selected nodes, without reading or writing data: the first half of `FULL`, the next run writes. Named `RESET` before 0.14.0 |
 
-`RESET` resets both the data and the checkpoints of the sinks. It differs from the Databricks
+`RESET_ONLY` resets both the data and the checkpoints of the sinks. It differs from the Databricks
 pipelines `reset_checkpoint_selection` option, which only resets the checkpoints of streaming
 flows and keeps the data.
 
@@ -49,7 +49,7 @@ What each mode keeps of a table, besides its rows (all deleted):
 | `PRIMARY KEY` and `FOREIGN KEY` constraints | dropped | kept | dropped |
 | Identity and generated columns | become plain columns | kept | dropped |
 | History and time travel | kept | kept | dropped |
-| Schema change on a full refresh | yes | no: the write fails | yes |
+| Schema change on a full refresh (or a `RESET_ONLY` then a run) | yes | no: the write fails | yes |
 | Delta table id, read by streaming readers and `TRIGGERED` / `CONTINUOUS` synced tables | new: they need a full refresh | kept: synced tables sync the deletes; streaming readers fail on the deletes, or with `skipChangeCommits` read the rewritten rows as new rows | new: they need a full refresh |
 | Views | kept, the next write replaces the definition | not supported | dropped, recreated by the next write |
 | Supported by | Delta tables and views | tables and Delta files | all sinks |
@@ -78,9 +78,12 @@ What each mode keeps of a table, besides its rows (all deleted):
   keeps its tables and their rows. Errors raised while the data is computed (e.g. an invalid
   cast, a failing UDF, or a `FAIL` expectation on streaming data) happen during the write,
   after the reset: the sink is left reset, as with any reset mode.
-- A `RESET` run (or `reset()`) has no data: the table is replaced with its current schema. A
-  later normal run with a new schema fails as on any table: use a full refresh to change the
-  schema.
+- A `RESET_ONLY` run (or `reset()`) has no data: the table is replaced with its current schema and
+  marked (table property `laktory.reset.pending`). The next run replaces it with the schema of
+  its data before writing, and removes the marker: a `RESET_ONLY` then a run gives the same table as
+  a full refresh. If rows were written in between (e.g. outside Laktory), the table and its rows
+  are kept and the marker is removed. A shared table is not marked: it keeps its schema, which
+  holds the columns of all its writers.
 - The table properties, comment, partitioning, clustering, `CHECK` constraints, `NOT NULL`
   columns, column comments and column defaults are kept. A `CHECK` constraint on a column
   that is no longer in the table, or has a new type, is dropped (logged), as is the default of a
@@ -136,18 +139,18 @@ schema change, or a Delta table to start over without its history:
 | `LAKEFLOW_JOB` | `reset_mode` job parameter |
 | `AIRFLOW` | `reset_mode` DAG param |
 
-The override requires `refresh` `FULL` or `RESET`.
+The override requires `refresh` `FULL` or `RESET_ONLY`.
 
 ## Resetting a Table
 
 To reset a table before a breaking schema change or after a data corruption - e.g. by someone who
-can run the pipeline but not drop tables - run with `refresh=RESET`, then normally:
+can run the pipeline but not drop tables - run with `refresh=RESET_ONLY`, then normally:
 
-- Lakeflow Job: *Run now with different parameters* with `refresh=RESET` and `reset_mode=DROP`
+- Lakeflow Job: *Run now with different parameters* with `refresh=RESET_ONLY` and `reset_mode=DROP`
   (optionally on a selection of tasks), then *Run now*.
-- CLI: `laktory run --databricks-job <job> --refresh RESET --reset-mode DROP` (optionally with
+- CLI: `laktory run --databricks-job <job> --refresh RESET_ONLY --reset-mode DROP` (optionally with
   `--tasks`), then `laktory run --databricks-job <job>`.
-- Python: `pl.execute(refresh="RESET", reset_mode="DROP")`, then `pl.execute()`.
+- Python: `pl.execute(refresh="RESET_ONLY", reset_mode="DROP")`, then `pl.execute()`.
 
 Outside of a run, `reset()` deletes the data and checkpoints of a pipeline, a node or a single
 sink, with the same optional `mode` override (not with a declarative orchestrator): `pl.reset()`, `pl.nodes_dict["slv"].reset(mode="DROP")`
@@ -162,8 +165,8 @@ overridden:
 | Run | Regular sink | Shared sink |
 |---|---|---|
 | `FULL` | reset (`reset_mode`), reprocess | delete the writer's rows, reprocess |
-| `RESET` | reset (`reset_mode`) | delete the writer's rows |
-| `RESET` + override | reset (override) | reset the whole table (override), from any writer's task |
+| `RESET_ONLY` | reset (`reset_mode`) | delete the writer's rows |
+| `RESET_ONLY` + override | reset (override) | reset the whole table (override), from any writer's task |
 | `FULL` + override | reset (override), reprocess | rejected: a full refresh never deletes the rows of the other writers |
 
 See [Resetting a Shared Table](sharedsinks.md#resetting-a-shared-table).
@@ -171,4 +174,4 @@ See [Resetting a Shared Table](sharedsinks.md#resetting-a-shared-table).
 ## Declarative Orchestrators
 
 With Lakeflow / Spark Declarative Pipelines, the engine performs the full refresh itself: it
-clears the tables and resets their flows. `reset_mode` set on their sinks must be `DROP`, and `refresh="RESET"` is not supported.
+clears the tables and resets their flows. `reset_mode` set on their sinks must be `DROP`, and `refresh="RESET_ONLY"` is not supported.

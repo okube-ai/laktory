@@ -31,7 +31,12 @@ _REPLACE_SKIPPED_PROPERTIES = (
     "delta.lastUpdateVersion",
     "spark.sql.statistics.",
     "databricks.internal.",
+    "laktory.reset.pending",
 )
+
+# Set by a `REPLACE` reset without data (`RESET_ONLY` run, `reset()`): the table keeps its
+# schema until the next write, which replaces it with the schema of the data.
+_RESET_PENDING_PROPERTY = "laktory.reset.pending"
 
 
 def _missing_columns(expr: str, names: list[str]) -> list[str]:
@@ -207,6 +212,8 @@ class TableDataSink(BaseDataSink):
             return False
 
         if self.exists():
+            if df is not None and self._apply_pending_reset(df):
+                return True
             logger.info("Table exists. Skipping.")
             return False
 
@@ -430,10 +437,15 @@ class TableDataSink(BaseDataSink):
             elif reset_mode == "REPLACE":
                 if self.exists():
                     logger.info(f"Replacing table {self.full_name} with an empty table")
+                    # Without data, the next write sets the schema (pending reset). A
+                    # shared table keeps its schema: it holds the columns of all writers.
+                    pending = df is None and self.shared is None
                     # Writers of a shared target may replace it concurrently (`reset_mode`
-                    # override of a `refresh="RESET"` run): a replace can be retried.
+                    # override of a `refresh="RESET_ONLY"` run): a replace can be retried.
                     retry_on_concurrent_commit(
-                        lambda: self._replace_table(self._replace_schema(df)),
+                        lambda: self._replace_table(
+                            self._replace_schema(df), pending=pending
+                        ),
                         label=self.full_name,
                     )
 
@@ -445,7 +457,7 @@ class TableDataSink(BaseDataSink):
                 if self.exists():
                     logger.info(f"Truncating table {self.full_name}")
                     # Writers of a shared target may truncate it concurrently (e.g. node-owned
-                    # writers of a `refresh="RESET"` run): once another writer emptied it, a retry
+                    # writers of a `refresh="RESET_ONLY"` run): once another writer emptied it, a retry
                     # has nothing left to delete.
                     retry_on_concurrent_commit(
                         lambda: spark.sql(f"DELETE FROM {self.full_name}"),
@@ -463,11 +475,53 @@ class TableDataSink(BaseDataSink):
                 f"DataFrame backend {self.dataframe_backend} is not supported."
             )
 
-    def _replace_table(self, schema) -> None:
+    def _apply_pending_reset(self, df) -> bool:
+        """
+        Complete a `REPLACE` reset done without data (`RESET_ONLY` run, `reset()`): replace the
+        table with the schema of `df`, the first data written since. If rows were written
+        in between (e.g. outside Laktory), the table is kept and the marker removed.
+
+        Returns True if the table was replaced.
+        """
+        self._update_backend_from_df(df)
+        if (
+            self.dataframe_backend != DataFrameBackends.PYSPARK
+            or self.table_type != "TABLE"
+            or "REPLACE" not in self._supported_reset_modes
+        ):
+            return False
+
+        from laktory import get_spark_session
+
+        spark = get_spark_session()
+        detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first().asDict()
+        if (detail.get("properties") or {}).get(_RESET_PENDING_PROPERTY) != "true":
+            return False
+
+        if detail.get("numFiles"):
+            logger.warning(
+                f"Table {self.full_name} has a pending `REPLACE` reset but holds data "
+                "written since: it is kept with its schema."
+            )
+            spark.sql(
+                f"ALTER TABLE {self.full_name} UNSET TBLPROPERTIES IF EXISTS "
+                f"('{_RESET_PENDING_PROPERTY}')"
+            )
+            return False
+
+        logger.info(
+            f"Replacing table {self.full_name} with the schema of the data (pending "
+            "`REPLACE` reset)"
+        )
+        self._replace_table(self._replace_schema(df))
+        return True
+
+    def _replace_table(self, schema, pending: bool = False) -> None:
         """
         Replace the table with an empty Delta table of `schema` (`CREATE OR REPLACE TABLE`).
         `schema` is the current one (reset without data) or the schema of the data written
-        next (full refresh).
+        next (full refresh). With `pending`, the table is marked for the next write to
+        replace it with the schema of the data (`_apply_pending_reset`).
         Unlike a `DROP`, the table object is kept, with its grants, tags and history (on
         Unity Catalog, its id). The Delta table id changes: streaming consumers of the table
         need a full refresh, as with `DROP`. Old data files are
@@ -546,6 +600,8 @@ class TableDataSink(BaseDataSink):
                     )
                     continue
             builder = builder.property(k, v)
+        if pending:
+            builder = builder.property(_RESET_PENDING_PROPERTY, "true")
         if detail.get("description"):
             builder = builder.comment(detail["description"])
         partitions = [c for c in detail.get("partitionColumns") or [] if c in names]

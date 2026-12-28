@@ -221,7 +221,7 @@ def test_reset_shared_legacy_table(tmp_path):
         with pytest.raises(ValueError, match="has no `_laktory_writer` column"):
             pl.execute(refresh=refresh)
 
-    pl.execute(refresh="reset", reset_mode="DROP")
+    pl.execute(refresh="reset_only", reset_mode="DROP")
     assert not spark.catalog.tableExists(f"default.{table}")
     pl.execute()
     assert _writer_counts(table) == {("pl.a", "a"): 3, ("pl.b", "b"): 3}
@@ -273,7 +273,7 @@ def test_reset_shared_streaming_dropped_table(tmp_path):
     assert _writer_counts(table) == expected
 
     # Table dropped by a reset run of `a` only, which also resets the checkpoint of `b`
-    pl.execute(selects=["a"], refresh="reset", reset_mode="DROP")
+    pl.execute(selects=["a"], refresh="reset_only", reset_mode="DROP")
     assert not spark.catalog.tableExists(f"default.{table}")
 
     pl.execute()
@@ -738,7 +738,7 @@ def test_reset_replace_keeps_columns():
 
 
 def test_reset_replace_shared_then_normal_run(tmp_path):
-    """After a `RESET` run with the `REPLACE` override, a normal run of shared writers
+    """After a `RESET_ONLY` run with the `REPLACE` override, a normal run of shared writers
     with different columns keeps the rows of every writer: once a writer wrote, the table
     is not replaced again."""
     from laktory import models
@@ -772,7 +772,7 @@ def test_reset_replace_shared_then_normal_run(tmp_path):
 
     pl = _pl()
     pl.execute()
-    pl.execute(refresh="RESET", reset_mode="REPLACE")
+    pl.execute(refresh="RESET_ONLY", reset_mode="REPLACE")
     assert get_spark_session().table(f"default.{table}").count() == 0
     pl.execute()
 
@@ -787,8 +787,9 @@ def test_reset_replace_shared_then_normal_run(tmp_path):
 
 
 def test_reset_then_run_schema_change(tmp_path):
-    """A `RESET` run has no data: the table keeps its schema, and a normal run with a type
-    change fails as on any table (a schema change needs a full refresh)."""
+    """A `RESET_ONLY` run has no data: the table is replaced with its current schema and
+    marked, and the next run replaces it with the schema of its data, as a full refresh
+    does. The table keeps its metadata and the marker is removed."""
     spark = get_spark_session()
     table = "reset_replace_new_process"
     full_name = f"default.{table}"
@@ -796,18 +797,103 @@ def test_reset_then_run_schema_change(tmp_path):
     path = (tmp_path / "t").as_posix()
 
     _replace_pipeline(table, path, "id, x1").execute()
-    _replace_pipeline(table, path, "id, x1").execute(refresh="RESET")
+    spark.sql(f"ALTER TABLE {full_name} SET TBLPROPERTIES ('team' = 'data')")
+    spark.sql(f"ALTER TABLE {full_name} ALTER COLUMN id COMMENT 'the id'")
+    _replace_pipeline(table, path, "id, x1").execute(refresh="RESET_ONLY")
     assert spark.table(full_name).count() == 0
     assert dict(spark.table(full_name).dtypes) == {"id": "string", "x1": "bigint"}
+    assert _detail(full_name)["properties"]["laktory.reset.pending"] == "true"
 
-    with pytest.raises(Exception):
-        _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1").execute()
-    assert _history(full_name)[0] == "CREATE OR REPLACE TABLE"
+    select = "id, CAST(x1 AS STRING) AS x1, _idx"
+    _replace_pipeline(table, path, select).execute()
+    fields = {f.name: f for f in spark.table(full_name).schema.fields}
+    props = _detail(full_name)["properties"]
+    assert dict(spark.table(full_name).dtypes) == {
+        "id": "string",
+        "x1": "string",
+        "_idx": "bigint",
+    }
+    assert spark.table(full_name).count() == 3
+    assert "laktory.reset.pending" not in props
+    assert props["team"] == "data"
+    assert fields["id"].metadata.get("comment") == "the id"
+    assert _history(full_name)[:3] == [
+        "WRITE",
+        "CREATE OR REPLACE TABLE",
+        "CREATE OR REPLACE TABLE",
+    ]
 
-    _replace_pipeline(table, path, "id, CAST(x1 AS STRING) AS x1").execute(
-        refresh="FULL"
-    )
-    assert dict(spark.table(full_name).dtypes) == {"id": "string", "x1": "string"}
+    # Marker removed: the next run appends without replacing
+    _replace_pipeline(table, path, select).execute()
+    assert spark.table(full_name).count() == 6
+    assert _history(full_name)[:2] == ["WRITE", "WRITE"]
+
+
+def test_reset_then_run_same_schema(tmp_path):
+    """`reset()` then a run with the same schema: the pending reset is completed and
+    the marker removed."""
+    spark = get_spark_session()
+    table = "reset_replace_pending_same"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    pl = _replace_pipeline(table, path, "id, x1")
+    pl.execute()
+    pl.nodes[0].reset()
+    assert _detail(full_name)["properties"]["laktory.reset.pending"] == "true"
+    pl.execute()
+
+    assert spark.table(full_name).count() == 3
+    assert "laktory.reset.pending" not in _detail(full_name)["properties"]
+
+
+def test_full_refresh_no_pending_reset(tmp_path):
+    """A full refresh replaces the table with the schema of its data: no marker."""
+    spark = get_spark_session()
+    table = "reset_replace_full_no_marker"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1").execute()
+    _replace_pipeline(table, path, "id, x1").execute(refresh="FULL")
+    assert "laktory.reset.pending" not in _detail(full_name)["properties"]
+
+
+def test_pending_reset_with_rows_written_since(tmp_path):
+    """Rows written after the `RESET_ONLY` run (e.g. outside Laktory): the next run keeps the
+    table and its rows, and removes the marker."""
+    spark = get_spark_session()
+    table = "reset_replace_pending_rows"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1").execute()
+    _replace_pipeline(table, path, "id, x1").execute(refresh="RESET_ONLY")
+    spark.sql(f"INSERT INTO {full_name} VALUES ('x', 1)")
+    _replace_pipeline(table, path, "id, x1").execute()
+
+    assert spark.table(full_name).count() == 4
+    assert "laktory.reset.pending" not in _detail(full_name)["properties"]
+    assert "CREATE OR REPLACE TABLE" not in _history(full_name)[:2]
+
+
+def test_pending_reset_not_set_on_shared_table(tmp_path):
+    """A shared table keeps its schema on a `REPLACE` reset without data: it holds the
+    columns of all its writers."""
+    spark = get_spark_session()
+    table = "reset_replace_pending_shared"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    pl = _replace_pipeline(table, path, "id, x1", shared=True)
+    pl.execute()
+    pl.execute(refresh="RESET_ONLY", reset_mode="REPLACE")
+    assert spark.table(full_name).count() == 0
+    assert "laktory.reset.pending" not in _detail(full_name)["properties"]
 
 
 def test_full_refresh_replace_drops_constraint_on_removed_column(tmp_path):
@@ -870,25 +956,6 @@ def test_reset_replace_warns_generated_columns(monkeypatch, caplog):
         sink.reset()
     assert "['sk']" in caplog.text
     assert "TRUNCATE" in caplog.text
-
-
-def test_write_column_order_not_replaced(tmp_path):
-    """After a `REPLACE` reset, data with the same columns in another order is appended:
-    the table is not replaced (which would change its Delta id)."""
-    spark = get_spark_session()
-    table = "reset_replace_order"
-    full_name = f"default.{table}"
-    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
-    path = (tmp_path / "t").as_posix()
-
-    _replace_pipeline(table, path, "id, x1").execute()
-    _replace_pipeline(table, path, "id, x1").execute(refresh="RESET")
-    n = len(_history(full_name))
-
-    _replace_pipeline(table, path, "x1, id").execute()
-    assert spark.table(full_name).count() == 3
-    assert _history(full_name)[0] == "WRITE"
-    assert len(_history(full_name)) == n + 1
 
 
 def test_full_refresh_schema_change_keeps_column_metadata(tmp_path):

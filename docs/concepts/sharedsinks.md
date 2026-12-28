@@ -124,7 +124,7 @@ full refresh of any writer: keep the default there.
 | Goal | Run |
 |---|---|
 | Reprocess one writer | `refresh=FULL` on its task (or node): deletes its rows, `reset_mode` doesn't apply |
-| Drop or empty the whole table | `refresh=RESET` with `reset_mode=DROP`, `TRUNCATE` or `REPLACE`, on any of its writers' tasks, then a normal run |
+| Drop or empty the whole table | `refresh=RESET_ONLY` with `reset_mode=DROP`, `TRUNCATE` or `REPLACE`, on any of its writers' tasks, then a normal run |
 
 When the whole table is reset:
 
@@ -133,7 +133,7 @@ When the whole table is reset:
 - Other pipelines writing to the table need a full refresh: resuming from their checkpoints,
   they would skip the data they already wrote, and the table would silently miss their rows.
 - `refresh=FULL` with the override is rejected: a full refresh never deletes the rows of the
-  other writers. Reset the table with `refresh=RESET`, then run normally.
+  other writers. Reset the table with `refresh=RESET_ONLY`, then run normally.
 
 ## Keeping Ownership Consistent
 
@@ -141,7 +141,7 @@ When the whole table is reset:
 |---|---|
 | Renaming a writer (node or pipeline) | pin `writer_id` first: rows of the old identifier are no longer deleted by a full refresh |
 | Removing a writer | delete its rows (`DELETE FROM ... WHERE _laktory_writer = '...'`) or reset the whole table |
-| Table written before being shared (no writer column) | writes fail until the table is dropped once (`refresh=RESET`, `reset_mode=DROP`) |
+| Table written before being shared (no writer column) | writes fail until the table is dropped once (`refresh=RESET_ONLY`, `reset_mode=DROP`) |
 | Switching between writer column and `where` | drop the table once |
 | Parallel writers adding different columns | declare the full `schema`, or order the writers with `depends_on` |
 
