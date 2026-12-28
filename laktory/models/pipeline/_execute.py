@@ -136,7 +136,7 @@ def _execute():
         type=str,
         help=(
             "What the run does: incremental (no reset, sinks written according to their "
-            "mode), full (reset, then reprocess all the data) or reset (reset only)"
+            "mode), full (reset, then reprocess all the data) or reset_only (reset only)"
         ),
         default="INCREMENTAL",
         required=False,

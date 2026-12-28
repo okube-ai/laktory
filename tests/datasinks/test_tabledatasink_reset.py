@@ -830,8 +830,9 @@ def test_reset_then_run_schema_change(tmp_path):
 
 
 def test_reset_then_run_same_schema(tmp_path):
-    """`reset()` then a run with the same schema: the pending reset is completed and
-    the marker removed."""
+    """`reset()` then a run with the same schema: the marker is removed and the table is
+    not replaced again, so it keeps the Delta id that streaming consumers refreshed after
+    the reset read."""
     spark = get_spark_session()
     table = "reset_replace_pending_same"
     full_name = f"default.{table}"
@@ -842,10 +843,40 @@ def test_reset_then_run_same_schema(tmp_path):
     pl.execute()
     pl.nodes[0].reset()
     assert _detail(full_name)["properties"]["laktory.reset.pending"] == "true"
+    delta_id = _detail(full_name)["id"]
     pl.execute()
 
     assert spark.table(full_name).count() == 3
     assert "laktory.reset.pending" not in _detail(full_name)["properties"]
+    assert _detail(full_name)["id"] == delta_id
+    assert _history(full_name)[:2] == ["WRITE", "UNSET TBLPROPERTIES"]
+
+
+def test_truncate_after_reset_only_removes_pending_reset(tmp_path):
+    """A `TRUNCATE` full refresh after a `RESET_ONLY` run supersedes the pending reset:
+    the marker is removed and the table is not replaced (same Delta id)."""
+    spark = get_spark_session()
+    table = "reset_replace_pending_truncate"
+    full_name = f"default.{table}"
+    spark.sql(f"DROP TABLE IF EXISTS {full_name}")
+    path = (tmp_path / "t").as_posix()
+
+    _replace_pipeline(table, path, "id, x1").execute()
+    _replace_pipeline(table, path, "id, x1").execute(refresh="RESET_ONLY")
+    delta_id = _detail(full_name)["id"]
+    _replace_pipeline(table, path, "id, x1").execute(
+        refresh="FULL", reset_mode="TRUNCATE"
+    )
+
+    assert spark.table(full_name).count() == 3
+    assert "laktory.reset.pending" not in _detail(full_name)["properties"]
+    assert _detail(full_name)["id"] == delta_id
+    # `DELETE FROM` on the empty table writes no commit (delta-spark)
+    assert _history(full_name)[:3] == [
+        "WRITE",
+        "UNSET TBLPROPERTIES",
+        "CREATE OR REPLACE TABLE",
+    ]
 
 
 def test_full_refresh_no_pending_reset(tmp_path):

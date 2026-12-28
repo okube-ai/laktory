@@ -257,7 +257,9 @@ and drops the marker (excluded from copied properties). Explicit marker, not inf
 history: a pre-created table, an outside `CREATE OR REPLACE` or a `TRUNCATE` never carry it. If
 the table holds rows when the marker is found, it is kept and the marker removed. Shared tables
 are not marked (their schema is the union of the writers' columns), which also avoids writers
-racing on the marker.
+racing on the marker. Sixth review: the next write only removes the marker when the data has the
+same columns and types (`_same_columns`, keeps the Delta id for consumers refreshed after the
+reset), and a `TRUNCATE` reset removes it.
 
 **Naming (2026-12-27):** the `refresh` value `RESET` is renamed `RESET_ONLY` (breaking in 0.14.0:
 `RESET` fails with a message naming `RESET_ONLY`, `normalize_refresh()` in `pipeline/_execute.py`): `refresh` values name runs

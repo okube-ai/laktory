@@ -913,7 +913,7 @@ What a run does is selected with `refresh`:
   warns - never generate it.
 - How a sink is reset is set by `reset_mode`: `REPLACE` (default for Delta tables since 0.14.0:
   `CREATE OR REPLACE TABLE`, keeps the UC table, grants, tags, history, properties, CHECK constraints, NOT NULL, column comments/defaults - not PK/FK constraints nor identity/generated column definitions; on a full
-  refresh the table is replaced with the schema of the data to write (reset after the transformer); a RESET_ONLY run replaces with the current schema and sets `laktory.reset.pending`, and the next write replaces the table with its data schema (not on shared tables); new Delta id, so streaming consumers incl.
+  refresh the table is replaced with the schema of the data to write (reset after the transformer); a RESET_ONLY run replaces with the current schema and sets `laktory.reset.pending`, and the next write replaces the table with its data schema if it differs, else only removes the marker (not on shared tables; a TRUNCATE / DROP reset removes it); new Delta id, so streaming consumers incl.
   TRIGGERED / CONTINUOUS synced tables still need a full refresh - `TRUNCATE` keeps them; on a view: keeps the view, the next write runs `ALTER VIEW ... AS`, default for views too), `DROP` (default for other sinks; recreated on next
   write), `TRUNCATE` (keeps table, schema, grants; also DELTA files - same table id). Only sinks
   natively supporting the mode: `REPLACE` Delta tables and views, `TRUNCATE` tables (not views)

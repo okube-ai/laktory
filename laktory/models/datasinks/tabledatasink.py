@@ -73,6 +73,16 @@ def _plain_type(dtype):
     return dtype
 
 
+def _same_columns(schema, other) -> bool:
+    """`schema` and `other` have the same columns (case-insensitive, any order) with the
+    same types (without nested field comments and nullability)"""
+
+    def _columns(s):
+        return {f.name.lower(): _plain_type(f.dataType) for f in s.fields}
+
+    return _columns(schema) == _columns(other)
+
+
 def _generated_columns(ddl: str | None) -> list[str]:
     """Identity and generated columns declared in a `SHOW CREATE TABLE` statement"""
     if not ddl:
@@ -463,6 +473,10 @@ class TableDataSink(BaseDataSink):
                         lambda: spark.sql(f"DELETE FROM {self.full_name}"),
                         label=self.full_name,
                     )
+                    # A pending `REPLACE` reset (earlier `RESET_ONLY` run) is superseded
+                    detail = spark.sql(f"DESCRIBE DETAIL {self.full_name}").first()
+                    if _RESET_PENDING_PROPERTY in (detail["properties"] or {}):
+                        self._unset_pending_reset()
 
             else:
                 raise ValueError(f"`reset_mode` '{reset_mode}' is not supported.")
@@ -478,8 +492,9 @@ class TableDataSink(BaseDataSink):
     def _apply_pending_reset(self, df) -> bool:
         """
         Complete a `REPLACE` reset done without data (`RESET_ONLY` run, `reset()`): replace the
-        table with the schema of `df`, the first data written since. If rows were written
-        in between (e.g. outside Laktory), the table is kept and the marker removed.
+        table with the schema of `df`, the first data written since, if it differs from the
+        current one. Otherwise, or if rows were written in between (e.g. outside Laktory),
+        the table is kept (same Delta id) and the marker removed.
 
         Returns True if the table was replaced.
         """
@@ -503,18 +518,34 @@ class TableDataSink(BaseDataSink):
                 f"Table {self.full_name} has a pending `REPLACE` reset but holds data "
                 "written since: it is kept with its schema."
             )
-            spark.sql(
-                f"ALTER TABLE {self.full_name} UNSET TBLPROPERTIES IF EXISTS "
-                f"('{_RESET_PENDING_PROPERTY}')"
+            self._unset_pending_reset()
+            return False
+
+        schema = self._replace_schema(df)
+        if _same_columns(schema, spark.table(self.full_name).schema):
+            # Same columns and types: keep the table (and its Delta id, which streaming
+            # consumers refreshed since the reset read)
+            logger.info(
+                f"Table {self.full_name} already has the schema of the data: pending "
+                "`REPLACE` reset completed."
             )
+            self._unset_pending_reset()
             return False
 
         logger.info(
             f"Replacing table {self.full_name} with the schema of the data (pending "
             "`REPLACE` reset)"
         )
-        self._replace_table(self._replace_schema(df))
+        self._replace_table(schema)
         return True
+
+    def _unset_pending_reset(self) -> None:
+        from laktory import get_spark_session
+
+        get_spark_session().sql(
+            f"ALTER TABLE {self.full_name} UNSET TBLPROPERTIES IF EXISTS "
+            f"('{_RESET_PENDING_PROPERTY}')"
+        )
 
     def _replace_table(self, schema, pending: bool = False) -> None:
         """

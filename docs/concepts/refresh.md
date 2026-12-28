@@ -79,11 +79,13 @@ What each mode keeps of a table, besides its rows (all deleted):
   cast, a failing UDF, or a `FAIL` expectation on streaming data) happen during the write,
   after the reset: the sink is left reset, as with any reset mode.
 - A `RESET_ONLY` run (or `reset()`) has no data: the table is replaced with its current schema and
-  marked (table property `laktory.reset.pending`). The next run replaces it with the schema of
-  its data before writing, and removes the marker: a `RESET_ONLY` then a run gives the same table as
-  a full refresh. If rows were written in between (e.g. outside Laktory), the table and its rows
-  are kept and the marker is removed. A shared table is not marked: it keeps its schema, which
-  holds the columns of all its writers.
+  marked (table property `laktory.reset.pending`). The next run removes the marker and, if
+  the schema of its data differs, replaces the table with it before writing: a `RESET_ONLY`
+  then a run gives the same table as a full refresh. With a schema change, the table is
+  replaced again by that run (new Delta id): refresh streaming consumers after it, not after
+  the `RESET_ONLY` run. If rows were written in between (e.g. outside Laktory), the table and
+  its rows are kept. A `TRUNCATE` or `DROP` reset in between removes the marker. A shared table
+  is not marked: it keeps its schema, which holds the columns of all its writers.
 - The table properties, comment, partitioning, clustering, `CHECK` constraints, `NOT NULL`
   columns, column comments and column defaults are kept. A `CHECK` constraint on a column
   that is no longer in the table, or has a new type, is dropped (logged), as is the default of a
